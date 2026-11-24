@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Win32 process and window operations for developer hang diagnostics."""
+"""Win32 process and window operations for developer hang diagnostics and for driving a running client."""
 
 from __future__ import annotations
 
@@ -62,6 +62,16 @@ class Win32:
             (self.user32, "GetWindowTextW", ctypes.c_int, [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]),
             (self.user32, "GetWindowThreadProcessId", wintypes.DWORD, [wintypes.HWND, dword_pointer]),
             (self.user32, "GetShellWindow", wintypes.HWND, []),
+            (self.user32, "GetClassNameW", ctypes.c_int, [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]),
+            (self.user32, "GetForegroundWindow", wintypes.HWND, []),
+            (self.user32, "IsWindow", wintypes.BOOL, [wintypes.HWND]),
+            (self.user32, "MapVirtualKeyW", wintypes.UINT, [wintypes.UINT, wintypes.UINT]),
+            (
+                self.user32,
+                "PostMessageW",
+                wintypes.BOOL,
+                [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM],
+            ),
             (self.user32, "SetForegroundWindow", wintypes.BOOL, [wintypes.HWND]),
             (self.user32, "ShowWindow", wintypes.BOOL, [wintypes.HWND, ctypes.c_int]),
             (
@@ -163,6 +173,25 @@ class Win32:
 
     def shell_window(self) -> int:
         return self.user32.GetShellWindow() or 0
+
+    def window_class(self, hwnd: int) -> str:
+        name = ctypes.create_unicode_buffer(256)
+        self.user32.GetClassNameW(hwnd, name, len(name))
+        return name.value
+
+    def window_exists(self, hwnd: int) -> bool:
+        return bool(self.user32.IsWindow(hwnd))
+
+    def is_foreground(self, hwnd: int) -> bool:
+        return (self.user32.GetForegroundWindow() or 0) == hwnd
+
+    def scan_code(self, virtual_key: int) -> int:
+        return self.user32.MapVirtualKeyW(virtual_key, 0)
+
+    def post_message(self, hwnd: int, message: int, wparam: int, lparam: int) -> None:
+        """Queue a message for the window's own thread. It takes no focus and moves no real input."""
+        if not self.user32.PostMessageW(hwnd, message, wparam, lparam):
+            raise ctypes.WinError(ctypes.get_last_error())
 
     def foreground(self, hwnd: int) -> None:
         self.user32.SetForegroundWindow(hwnd)

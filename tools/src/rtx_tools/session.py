@@ -1,0 +1,369 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""Drive a Minecraft client that is already running from this checkout.
+
+Nothing here launches the game: `rtx.bat launch` does that. This module finds the checkout's running client by
+its command line and window, sends it keys and chat commands as window messages, and reads what the game wrote
+back. Posted messages take no focus and move no real mouse or keyboard, so a session can be driven while the
+desktop is in use.
+
+A chat command's reply is read from `logs/latest.log`, where Minecraft records every chat line and the mod logs
+its own command results. A command sent while a screen is open can be swallowed, so `send_command` reports the
+log lines that followed it and whether the expected one arrived, rather than assuming the input landed.
+
+An unfocused game window renders at the mod's background frame rate (10 FPS by default), so anything counted in
+frames takes longer while the desktop is in use. `status` reports whether the window is in the foreground.
+"""
+
+from __future__ import annotations
+
+import re
+import shlex
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from ._diag_win32 import Win32
+from .benchmark import runner, util
+
+GLFW_WINDOW_CLASS = "GLFW30"
+JOINED = re.compile(r"joined the game")
+# What the integrated server logs when the pause menu opens in a single-player world.
+PAUSED = re.compile(r"Saving and pausing game")
+# A line only a chat command leaves: its reply in chat, or the server's record of an operator command, which ends
+# the line as [<player>: <what it did>]. The game logs plenty else on its own, so other lines prove nothing.
+LANDED = re.compile(r"\[CHAT\]|\[[^\[\]:]+: [^\[\]]*\]\s*$", re.MULTILINE)
+# A command that always answers in chat and changes nothing.
+READY_PROBE = "/rtx camera"
+
+WM_CLOSE = 0x0010
+WM_KEYDOWN = 0x0100
+WM_KEYUP = 0x0101
+WM_CHAR = 0x0102
+
+_NAMED_KEYS = {
+    "ENTER": 0x0D,
+    "RETURN": 0x0D,
+    "ESC": 0x1B,
+    "ESCAPE": 0x1B,
+    "TAB": 0x09,
+    "SPACE": 0x20,
+    "SHIFT": 0x10,
+    "CTRL": 0x11,
+    "ALT": 0x12,
+    "LEFT": 0x25,
+    "UP": 0x26,
+    "RIGHT": 0x27,
+    "DOWN": 0x28,
+    "SLASH": 0xBF,
+}
+_GAME_DIR_ARGUMENT = re.compile(r'--gameDir[= ]+(?:"([^"]+)"|(\S+))')
+
+
+class SessionError(RuntimeError):
+    """The running client could not be found or did not do what was asked in time."""
+
+
+@dataclass(frozen=True)
+class Client:
+    pid: int
+    hwnd: int
+    title: str
+    game_dir: Path
+
+    @property
+    def log(self) -> Path:
+        return self.game_dir / "logs" / "latest.log"
+
+    @property
+    def screenshots(self) -> Path:
+        return self.game_dir / "screenshots"
+
+
+def parse_key(name: str) -> int:
+    """The virtual-key code for a key name: a letter, a digit, F1 to F24, or a name such as ESC or ENTER."""
+    key = name.strip().upper()
+    if len(key) == 1 and (key.isalpha() or key.isdigit()):
+        return ord(key)
+    if re.fullmatch(r"F([1-9]|1[0-9]|2[0-4])", key):
+        return 0x70 + int(key[1:]) - 1
+    if key in _NAMED_KEYS:
+        return _NAMED_KEYS[key]
+    raise SessionError(f"Unknown key '{name}'. Use a letter, a digit, F1 to F24, or one of {sorted(_NAMED_KEYS)}.")
+
+
+def parse_chord(text: str) -> list[int]:
+    """`F3+T` is F3 held while T is tapped; a single name is one tap."""
+    return [parse_key(part) for part in text.split("+")]
+
+
+def game_dir_from_command_line(command_line: str, project_dir: Path, fallback: Path) -> Path:
+    """Where a client keeps its logs and screenshots, from how it was started.
+
+    A launcher passes an absolute `--gameDir`. A client that Gradle started from the checkout passes none, or one
+    relative to its working directory, and that directory is the checkout's `run` folder.
+    """
+    match = _GAME_DIR_ARGUMENT.search(command_line)
+    if match:
+        candidate = Path(match.group(1) or match.group(2))
+        if candidate.is_absolute():
+            return candidate
+    if runner.find_checkout_java_processes([(0, command_line)], project_dir=project_dir):
+        return project_dir / "run"
+    return fallback
+
+
+def find_client(native: Win32, game_dir: Path | None = None) -> Client | None:
+    """The checkout's running client: a Java process started from it that owns a visible game window."""
+    owned = dict(runner.find_checkout_java_processes(runner.java_process_command_lines(), game_dir=util.RUN_DIR))
+    for window in native.visible_windows():
+        if window.pid in owned and native.window_class(window.hwnd) == GLFW_WINDOW_CLASS:
+            resolved = game_dir or game_dir_from_command_line(owned[window.pid], util.PROJECT_DIR, util.RUN_DIR)
+            return Client(window.pid, window.hwnd, window.title, resolved)
+    return None
+
+
+def require_client(native: Win32, game_dir: Path | None = None) -> Client:
+    client = find_client(native, game_dir)
+    if client is None:
+        raise SessionError(
+            "No running Minecraft client from this checkout was found. Start one with tools\\rtx.bat launch."
+        )
+    return client
+
+
+class Driver:
+    """Finds the checkout's client once and keeps it for the steps that follow.
+
+    Finding the client asks Windows for every Java command line, which takes longer than most steps do.
+    """
+
+    def __init__(self, native: Win32, game_dir: Path | None = None) -> None:
+        self._native = native
+        self._game_dir = game_dir
+        self._client: Client | None = None
+
+    def client(self) -> Client:
+        known = self._client
+        if known is None or not self._native.window_exists(known.hwnd) or self._native.has_exited(known.pid):
+            self._client = known = require_client(self._native, self._game_dir)
+        return known
+
+    def wait_joined(self, timeout: float) -> Client:
+        self._client = wait_joined(self._native, timeout, self._game_dir)
+        return self._client
+
+    def forget(self) -> None:
+        self._client = None
+
+
+def split_step(line: str) -> list[str]:
+    """One line of a steps file as words, or an empty list for a blank line or a # comment.
+
+    Quotes group words as in a shell. A backslash is an ordinary character, so a regular expression is written
+    as it would be in Python, without doubling.
+    """
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return []
+    lexer = shlex.shlex(stripped, posix=True)
+    lexer.whitespace_split = True
+    lexer.escape = ""
+    lexer.commenters = ""
+    return list(lexer)
+
+
+def read_log(client: Client, start: int = 0) -> str:
+    try:
+        with client.log.open("rb") as stream:
+            stream.seek(start)
+            return stream.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def log_size(client: Client) -> int:
+    try:
+        return client.log.stat().st_size
+    except OSError:
+        return 0
+
+
+def wait_for_log(
+    native: Win32,
+    client: Client,
+    pattern: re.Pattern[str],
+    timeout: float,
+    start: int = 0,
+    sleep: Callable[[float], None] = time.sleep,
+) -> str | None:
+    """The first log line after `start` that matches, or None when the time runs out or the game exits."""
+    deadline = time.monotonic() + timeout
+    while True:
+        for line in read_log(client, start).splitlines():
+            if pattern.search(line):
+                return line.strip()
+        if time.monotonic() >= deadline or native.has_exited(client.pid):
+            return None
+        sleep(0.05)
+
+
+def wait_joined(native: Win32, timeout: float, game_dir: Path | None = None, answer_wait: float = 2.0) -> Client:
+    """Waits for the checkout's client to show its window, for the player to join a world, and for the game
+    to answer a command.
+
+    The log is only read once the window exists: until the new game starts, `latest.log` still holds the
+    previous run and its join line. The world-loading screen can stay up for some seconds after that line and
+    swallows chat, so a harmless command is typed until one is answered.
+    """
+    deadline = time.monotonic() + timeout
+    client = find_client(native, game_dir)
+    while client is None:
+        if time.monotonic() >= deadline:
+            raise SessionError(f"No client window from this checkout appeared within {timeout:.0f} s.")
+        time.sleep(1.0)
+        client = find_client(native, game_dir)
+    if wait_for_log(native, client, JOINED, max(1.0, deadline - time.monotonic())) is None:
+        raise SessionError(f"The client (PID {client.pid}) did not join a world within {timeout:.0f} s.")
+    while True:
+        typed_at = log_size(client)
+        _type_chat(native, client, READY_PROBE)
+        if wait_for_log(native, client, LANDED, answer_wait, typed_at) is not None:
+            return client
+        if time.monotonic() >= deadline or native.has_exited(client.pid):
+            raise SessionError(
+                f"The client (PID {client.pid}) joined a world but did not answer a command within {timeout:.0f} s; "
+                "a screen may be open over the game."
+            )
+
+
+def press(native: Win32, client: Client, chord: list[int], hold: float = 0.06) -> None:
+    """Holds every key but the last, taps the last, then releases in reverse order."""
+
+    def post(message: int, key: int) -> None:
+        lparam = 1 | (native.scan_code(key) << 16) | (0xC0000000 if message == WM_KEYUP else 0)
+        native.post_message(client.hwnd, message, key, lparam)
+
+    for key in chord[:-1]:
+        post(WM_KEYDOWN, key)
+        time.sleep(0.1)
+    post(WM_KEYDOWN, chord[-1])
+    time.sleep(hold)
+    post(WM_KEYUP, chord[-1])
+    for key in reversed(chord[:-1]):
+        time.sleep(0.05)
+        post(WM_KEYUP, key)
+
+
+def _type_chat(native: Win32, client: Client, text: str) -> None:
+    # T opens chat without posting a character, so no stray letter precedes the command.
+    press(native, client, [parse_key("T")])
+    time.sleep(0.35)
+    for character in text:
+        native.post_message(client.hwnd, WM_CHAR, ord(character), 1)
+        time.sleep(0.008)
+    time.sleep(0.15)
+    press(native, client, [parse_key("ENTER")])
+
+
+@dataclass(frozen=True)
+class CommandResult:
+    matched: str | None
+    lines: list[str]
+
+    @property
+    def ok(self) -> bool:
+        return self.matched is not None
+
+
+def send_command(
+    native: Win32,
+    client: Client,
+    command: str,
+    expect: re.Pattern[str] | None = None,
+    timeout: float = 15.0,
+    settle: float = 1.5,
+    tries: int = 2,
+) -> CommandResult:
+    """Types a chat command and reads what the game logged after it.
+
+    With `expect`, waits for a matching log line. Without it, returns the lines logged in the `settle` seconds
+    after the command, and `matched` is the last of them or None when the game logged nothing.
+
+    A command that leaves no reply at all was probably typed into an open screen, which swallows it. With
+    `tries` above one, Escape is pressed to close that screen and the command is typed again. Escape opens the
+    pause menu when no screen was open, so if the game logs that it paused, the menu is closed again and nothing
+    is retyped: the command had landed and simply did not log what was expected.
+    """
+    if len(command) > 256:
+        raise SessionError("Minecraft chat accepts at most 256 characters.")
+    start = log_size(client)
+    matched = None
+    for attempt in range(tries):
+        typed_at = log_size(client)
+        _type_chat(native, client, command)
+        if expect is None:
+            time.sleep(settle)
+            break
+        matched = wait_for_log(native, client, expect, timeout, start)
+        if matched is not None or attempt + 1 == tries or LANDED.search(read_log(client, typed_at)):
+            break
+        escaped_at = log_size(client)
+        press(native, client, [parse_key("ESC")])
+        time.sleep(1.0)
+        if PAUSED.search(read_log(client, escaped_at)):
+            press(native, client, [parse_key("ESC")])
+            time.sleep(0.5)
+            break
+    lines = [line.strip() for line in read_log(client, start).splitlines() if line.strip()]
+    if expect is None:
+        matched = lines[-1] if lines else None
+    return CommandResult(matched, lines)
+
+
+def screenshot(native: Win32, client: Client, timeout: float = 20.0) -> Path:
+    """Presses F2 and returns the PNG Minecraft wrote.
+
+    F2 saves Minecraft's own framebuffer. That is the path-traced image with the HUD, but not necessarily what
+    the window presents: frame generation and the loading screen are composed later.
+    """
+    before = set(client.screenshots.glob("*.png")) if client.screenshots.exists() else set()
+    press(native, client, [parse_key("F2")])
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        new = set(client.screenshots.glob("*.png")) - before if client.screenshots.exists() else set()
+        if new:
+            path = max(new, key=lambda candidate: candidate.stat().st_mtime)
+            # The PNG is encoded on a worker; wait until its size holds still.
+            size = -1
+            while size != path.stat().st_size:
+                size = path.stat().st_size
+                time.sleep(0.3)
+            return path
+        time.sleep(0.2)
+    raise SessionError(f"No screenshot appeared in {client.screenshots} within {timeout:.0f} s.")
+
+
+def close(native: Win32, client: Client, timeout: float = 120.0) -> bool:
+    """Asks the window to close, as its close button does, and waits for the game to exit."""
+    native.post_message(client.hwnd, WM_CLOSE, 0, 0)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if native.has_exited(client.pid):
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def status(native: Win32, client: Client) -> dict:
+    return {
+        "pid": client.pid,
+        "window": client.hwnd,
+        "title": client.title,
+        "gameDir": str(client.game_dir),
+        "log": str(client.log),
+        "joined": bool(JOINED.search(read_log(client))),
+        "foreground": native.is_foreground(client.hwnd),
+        "responding": native.responding(client.hwnd),
+    }

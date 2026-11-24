@@ -10,9 +10,23 @@ import os
 import re
 import shutil
 import sys
+import time
 from pathlib import Path
 
-from . import client, diagnostics, install, launcher, loader_registry, prism, sdk, target_status, version_catalog
+from . import (
+    burst,
+    client,
+    diagnostics,
+    install,
+    launcher,
+    loader_registry,
+    prism,
+    scratch_world,
+    sdk,
+    session,
+    target_status,
+    version_catalog,
+)
 from . import config as tools_config
 from .benchmark import catalog, runner, screenshots, tracy, util
 
@@ -493,6 +507,16 @@ def cmd_world_import(args) -> int:
     return 0
 
 
+def cmd_world_new(args) -> int:
+    client.active()
+    target = scratch_world.create(args.name, replace=args.replace)
+    scene = target / runner.WORLD_DIR_NAME / "datapacks" / scratch_world.SCENE_PACK
+    print(f"New flat world: {target}")
+    print(f"Build the scene in: {scene / 'data' / scratch_world.SCENE_PACK / 'function' / 'build.mcfunction'}")
+    print(f"Launch it with: tools\\rtx.bat launch --world {target.name}")
+    return 0
+
+
 def cmd_world_update(args) -> int:
     client.active()
     target = runner.update_world(args.world, source=args.source)
@@ -576,6 +600,156 @@ def cmd_target_status(args) -> int:
     return 1 if "failed" in states else 0
 
 
+def _burst_folder(value: Path) -> Path:
+    """A burst folder given as a path, or as a bare id or `burst_<id>` name in the game's Screenshots folder.
+
+    The game directory is the running client's when there is one, since a client Gradle started keeps its own,
+    and the launcher's otherwise.
+    """
+    direct = util.project_path(value)
+    text = str(value)
+    if direct.exists() or not re.fullmatch(r"(burst_)?\d+", text):
+        return direct
+    client.active()
+    game_dir = util.RUN_DIR
+    if os.name == "nt":
+        from ._diag_win32 import Win32
+
+        running = session.find_client(Win32())
+        if running is not None:
+            game_dir = running.game_dir
+    return game_dir / "Screenshots" / (text if text.startswith("burst_") else f"burst_{text}")
+
+
+def cmd_burst_analyze(args) -> int:
+    folder = _burst_folder(args.burst)
+    if args.wait > 0:
+        burst.wait_complete(folder, args.wait, args.frames)
+    summary = burst.analyze(folder)
+    if args.json:
+        print(json.dumps(summary, indent=2))
+    else:
+        print(burst.format_summary(summary))
+        print(f"wrote {folder / 'analysis'}")
+    return 0
+
+
+def cmd_burst_compare(args) -> int:
+    before, after = _burst_folder(args.before), _burst_folder(args.after)
+    floor = _burst_folder(args.floor) if args.floor else None
+    out = util.project_path(args.out) if args.out else None
+    if args.wait > 0:
+        burst.wait_complete(after, args.wait)
+    summary = burst.compare(before, after, floor, out)
+    if args.json:
+        print(json.dumps(summary, indent=2))
+    else:
+        print(burst.format_comparison(summary))
+        print(f"wrote {summary['out']}")
+    return 0
+
+
+def _session_step(args, native, driver: session.Driver) -> int:
+    """Runs one session step and prints what it produced. Steps share the driver, so the client is found once."""
+    try:
+        if args.session_command == "sleep":
+            time.sleep(args.seconds)
+            return 0
+        if args.session_command == "wait":
+            found = driver.wait_joined(args.timeout)
+            print(json.dumps(session.status(native, found), indent=2))
+            return 0
+        found = driver.client()
+        if args.session_command == "status":
+            print(json.dumps(session.status(native, found), indent=2))
+            return 0
+        if args.session_command == "command":
+            expect = re.compile(args.expect) if args.expect else None
+            result = session.send_command(
+                native,
+                found,
+                args.text,
+                expect,
+                timeout=args.timeout,
+                settle=args.settle,
+                tries=1 if args.no_retry else 2,
+            )
+            for line in result.lines:
+                print(line)
+            if expect is not None and not result.ok:
+                print(f"error: no log line matched {args.expect!r} within {args.timeout:.0f} s", file=sys.stderr)
+                return 1
+            return 0
+        if args.session_command == "key":
+            for chord in args.keys:
+                session.press(native, found, session.parse_chord(chord))
+            return 0
+        if args.session_command == "screenshot":
+            print(session.screenshot(native, found, args.timeout))
+            return 0
+        if args.session_command == "close":
+            if not session.close(native, found, args.timeout):
+                print(f"error: PID {found.pid} did not exit within {args.timeout:.0f} s", file=sys.stderr)
+                return 1
+            driver.forget()
+            print(f"closed PID {found.pid}")
+            return 0
+    except session.SessionError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    raise AssertionError(args.session_command)
+
+
+def session_step_parser() -> argparse.ArgumentParser:
+    """Parses one line of a steps file: the session steps, without the command-line program around them."""
+    parser = argparse.ArgumentParser(prog="step", add_help=False)
+    _add_session_steps(parser.add_subparsers(dest="session_command", metavar="STEP", required=True), batch=True)
+    return parser
+
+
+def _session_run(args, native, driver: session.Driver) -> int:
+    """Runs a file of steps in this one process, so each step costs its own time and not a process start."""
+    text = sys.stdin.read() if args.script == "-" else util.project_path(args.script).read_text(encoding="utf-8")
+    parser = session_step_parser()
+    started = time.monotonic()
+    count = failed = 0
+    for number, line in enumerate(text.splitlines(), 1):
+        try:
+            words = session.split_step(line)
+        except ValueError as error:
+            print(f"error: line {number}: {error}", file=sys.stderr)
+            return 2
+        if not words:
+            continue
+        try:
+            step = parser.parse_args(words)
+        except SystemExit:
+            print(f"error: line {number} is not a session step: {line.strip()}", file=sys.stderr)
+            return 2
+        count += 1
+        print(f"> {line.strip()}", flush=True)
+        step_started = time.monotonic()
+        code = _session_step(step, native, driver)
+        print(f"  {'ok' if code == 0 else f'FAILED (exit {code})'} {time.monotonic() - step_started:.1f}s", flush=True)
+        if code != 0:
+            failed += 1
+            if not args.keep_going:
+                break
+    print(f"{count} steps, {failed} failed, {time.monotonic() - started:.1f}s")
+    return 1 if failed else 0
+
+
+def cmd_session(args) -> int:
+    from ._diag_win32 import Win32
+
+    native = Win32()
+    client.active()
+    driver = session.Driver(native, util.project_path(args.game_dir) if args.game_dir else None)
+    if args.session_command == "run":
+        return _session_run(args, native, driver)
+    return _session_step(args, native, driver)
+
+
 def cmd_diag_hang(args) -> int:
     client.active()
     return diagnostics.hang(pid=args.pid, print_output_root=args.print_output_root)
@@ -606,6 +780,46 @@ def add_loader_argument(parser: argparse.ArgumentParser, help_text: str, *, defa
         metavar="LOADER",
         help=help_text,
     )
+
+
+def _add_session_steps(session_sub, *, batch: bool) -> None:
+    """The session steps, shared by the command line and by the lines of a `session run` file."""
+    q = session_sub.add_parser("status", help="print the running client's PID, window, game directory and state")
+    q.set_defaults(func=cmd_session)
+    q = session_sub.add_parser("wait", help="wait for the client's window and for the player to join a world")
+    q.add_argument("--timeout", type=float, default=900, metavar="SECONDS", help="give up after this long")
+    q.set_defaults(func=cmd_session)
+    q = session_sub.add_parser(
+        "command",
+        help="type a chat command and print what the game logged after it",
+        description=(
+            "Prints the log lines that follow the command. With --expect, waits for a line that\n"
+            "matches and fails if none arrives, retrying once past an open screen."
+        ),
+        formatter_class=HelpFormatter,
+    )
+    q.add_argument("text", metavar="COMMAND", help='the chat line, for example "/rtx status"')
+    q.add_argument("--expect", metavar="REGEX", help="a log line to wait for; without it, lines are collected")
+    q.add_argument("--timeout", type=float, default=15, metavar="SECONDS", help="how long --expect waits")
+    q.add_argument("--settle", type=float, default=1.5, metavar="SECONDS", help="collection time without --expect")
+    q.add_argument(
+        "--no-retry",
+        action="store_true",
+        help="never press Escape and retype when the command logs nothing",
+    )
+    q.set_defaults(func=cmd_session)
+    q = session_sub.add_parser("key", help="press keys, for example F2, ESC, or F3+T for a held combination")
+    q.add_argument("keys", nargs="+", metavar="KEY", help="a key name, or names joined by + to hold all but the last")
+    q.set_defaults(func=cmd_session)
+    q = session_sub.add_parser("screenshot", help="press F2 and print the path of the PNG the game wrote")
+    q.add_argument("--timeout", type=float, default=20, metavar="SECONDS", help="give up after this long")
+    q.set_defaults(func=cmd_session)
+    q = session_sub.add_parser("close", help="close the game window and wait for the client to exit")
+    q.add_argument("--timeout", type=float, default=120, metavar="SECONDS", help="give up after this long")
+    q.set_defaults(func=cmd_session)
+    if batch:
+        q = session_sub.add_parser("sleep", help="pause between steps")
+        q.add_argument("seconds", type=float, metavar="SECONDS")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -876,6 +1090,101 @@ def build_parser() -> argparse.ArgumentParser:
     q.set_defaults(func=cmd_preset_list)
 
     p = sub.add_parser(
+        "burst",
+        help="read a Remix burst capture: previews, per-pixel variation and numbers",
+        description=(
+            "/rtx capture burst [frames] [id] has the runtime dump the final image and the\n"
+            "screen-aligned surface inputs behind it from each of a run of consecutive\n"
+            "frames, into Screenshots/burst_<id> in the game directory. analyze decodes\n"
+            "that folder and writes analysis/ beside the frames: overview.png (every\n"
+            "channel of the first frame), variation.png (how much each pixel changed\n"
+            "across the burst, per channel) and summary.json."
+        ),
+        formatter_class=HelpFormatter,
+    )
+    burst_sub = p.add_subparsers(dest="burst_command", metavar="COMMAND", required=True)
+    q = burst_sub.add_parser("analyze", help="decode a burst folder and write its analysis")
+    q.add_argument(
+        "burst",
+        type=Path,
+        metavar="FOLDER",
+        help="a Screenshots/burst_<id> folder, or just the id to look in the game directory's Screenshots",
+    )
+    q.add_argument("--json", action="store_true", help="print the summary as JSON")
+    q.add_argument(
+        "--wait",
+        type=float,
+        default=0,
+        metavar="SECONDS",
+        help="first wait up to this long for the runtime to finish writing the burst",
+    )
+    q.add_argument(
+        "--frames",
+        type=int,
+        default=None,
+        metavar="N",
+        help="with --wait, the number of frames the burst was asked for",
+    )
+    q.set_defaults(func=cmd_burst_analyze)
+    q = burst_sub.add_parser(
+        "compare",
+        help="report what changed between two bursts of the same pose and scene",
+        description=(
+            "Compares each channel's settled image, the per-pixel median over its burst, and\n"
+            "counts a pixel as changed only where the difference exceeds the noise known there:\n"
+            "what varies inside either burst and, with --floor, what differs between two captures\n"
+            "of the BEFORE revision. Writes comparison.png, comparison.json and one before, after\n"
+            "and change image per channel."
+        ),
+        formatter_class=HelpFormatter,
+    )
+    q.add_argument("before", type=Path, metavar="BEFORE", help="the burst from the base revision: a folder or an id")
+    q.add_argument("after", type=Path, metavar="AFTER", help="the burst from the changed revision: a folder or an id")
+    q.add_argument(
+        "--floor",
+        type=Path,
+        metavar="FOLDER",
+        help="a second burst of the base revision from another launch, to measure what differs between runs",
+    )
+    q.add_argument("--out", type=Path, metavar="FOLDER", help="where to write (default: AFTER/compare_<BEFORE name>)")
+    q.add_argument("--wait", type=float, default=0, metavar="SECONDS", help="first wait for AFTER to finish writing")
+    q.add_argument("--json", action="store_true", help="print the comparison as JSON")
+    q.set_defaults(func=cmd_burst_compare)
+
+    p = sub.add_parser(
+        "session",
+        help="drive the checkout's running client: wait, send commands and keys, screenshot, close",
+        description=(
+            "Works on a client that tools\\rtx.bat launch already started; nothing here launches\n"
+            "the game. Keys and chat commands are posted to the game window as messages, so the\n"
+            "window needs no focus and the real mouse and keyboard are left alone. A command's\n"
+            "reply is read from logs/latest.log in the game directory."
+        ),
+        formatter_class=HelpFormatter,
+    )
+    p.add_argument(
+        "--game-dir",
+        metavar="PATH",
+        help="the client's game directory (default: from its command line, then the launcher's)",
+    )
+    session_sub = p.add_subparsers(dest="session_command", metavar="COMMAND", required=True)
+    _add_session_steps(session_sub, batch=False)
+    q = session_sub.add_parser(
+        "run",
+        help="run a file of steps in one process, which is faster than one call per step",
+        description=(
+            "Each line is a step written as it would follow 'session' on the command line, for\n"
+            'example: command "/rtx settle" --expect "Scene settled". Lines starting with # and\n'
+            "blank lines are skipped, and 'sleep SECONDS' pauses. The run stops at the first step\n"
+            "that fails unless --keep-going is given, and exits non-zero if any step failed."
+        ),
+        formatter_class=HelpFormatter,
+    )
+    q.add_argument("script", metavar="FILE", help="the steps file, or - to read steps from standard input")
+    q.add_argument("--keep-going", action="store_true", help="run the remaining steps after one fails")
+    q.set_defaults(func=cmd_session)
+
+    p = sub.add_parser(
         "diag",
         help="capture hang evidence or reproduce focus-change hangs on Windows",
         description=(
@@ -1116,6 +1425,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     wp.add_argument("--replace", action="store_true", help="replace an existing world/ directory")
     wp.set_defaults(func=cmd_world_import)
+
+    wp = world_sub.add_parser(
+        "new",
+        help="write a flat, empty world that allows commands, for building a test scene",
+        description=(
+            "Writes tools/assets/worlds/<name>/world from nothing, without the game: a flat world\n"
+            "in creative mode with commands allowed, held still (no daylight cycle, weather, mob\n"
+            "spawning, fire spread or random ticks, time at noon), and a data pack with one\n"
+            "function, scene:build, to build the scene in. The game generates the chunks on first\n"
+            "load. The floor's top is y=63 and the player spawns at 8.5 64 2.5."
+        ),
+        formatter_class=HelpFormatter,
+    )
+    wp.add_argument("name", metavar="WORLD", help="name of the new world fixture")
+    wp.add_argument("--replace", action="store_true", help="write over an existing world/ directory")
+    wp.set_defaults(func=cmd_world_new)
 
     wp = world_sub.add_parser(
         "update",

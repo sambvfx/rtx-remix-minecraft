@@ -572,7 +572,12 @@ ahead of it.
 
 `TerrainStateTest` is the entry point for the JVM-side chunk-pipeline tests.
 The suite does not cross the JNI boundary or render, so a rendering change is
-verified by launching with `tools\rtx.bat launch` and looking.
+verified by launching with `tools\rtx.bat launch` and looking. An agent can do
+the looking itself: `tools\rtx.bat session` drives the running game, and
+`/rtx settle`, `/rtx camera hold`, `/rtx option`, `/rtx setting` and
+`/rtx capture burst` make a scene repeatable and readable. Guidance on choosing
+evidence is in `.claude/skills/verify-in-game/SKILL.md`, and the commands are in
+[Driving A Running Client](tools/docs/SESSIONS.md).
 
 Python tooling uses `tools\rtx.bat check --tests` for its test suite.
 Its shared defaults pin the demo world and art pack without selecting a

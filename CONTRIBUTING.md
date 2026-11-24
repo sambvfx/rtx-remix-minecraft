@@ -384,7 +384,10 @@ checkout. If its runtime manifest changed, restore that revision's pin with
 `tools\rtx.bat sdk packman` before launching, or explicitly select the matching
 local runtime. Keep the shipped `packaging/rtx.conf` matched to the runtime too.
 `tools\rtx.bat launch` rebuilds and installs each revision, and refuses to start
-while a client from the checkout is still running.
+while a client from the checkout is still running. `/rtx camera hold` keeps the
+pose identical between the two captures, `/rtx settle` says when the scene has
+stopped changing, and `tools\rtx.bat session` can take both without anyone at
+the keyboard; see [Driving A Running Client](tools/docs/SESSIONS.md).
 
 F1 hides the first-person hand as well as the HUD. Vanilla skips
 `HeldItemRenderer.renderItem` when the HUD is hidden, and Remix captures from

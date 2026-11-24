@@ -212,7 +212,9 @@ Settings** for side-by-side work, or pin it through `render.modSettings`.
 The CLI writes `pauseOnLostFocus:false` to the game directory's `options.txt`
 on every launch. Keep the benchmark focused.
 
-For scripted input, target the verified PID's window, not global `SendKeys`.
+`tools\rtx.bat session` does scripted input this way; see
+[Driving A Running Client](SESSIONS.md). For scripted input of your own, target
+the verified PID's window, not global `SendKeys`.
 Window messages (`WM_KEYDOWN`, `WM_CHAR`, `WM_KEYUP`) still require a state in
 which the client accepts them: a chat command sent while another screen is open
 can disappear. Confirm the expected `[CHAT]` feedback in `latest.log`, not merely
@@ -267,5 +269,7 @@ a mod checkout cannot promise to relabel them.
 
 ## Related
 
+- [Driving A Running Client](SESSIONS.md) for sending commands to a launched
+  game and reading what it wrote back.
 - [Benchmarking](BENCHMARKING.md) for what a benchmark run does once the
   launcher hands off, and for the `rtx.bat` command reference.

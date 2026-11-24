@@ -1,0 +1,158 @@
+---
+name: verify-in-game
+description: Use when a change to rendering, capture, lighting, materials, particles, entities, presentation or a loader needs checking in a running game, when asked to launch Minecraft and look, test a feature in game, take or compare screenshots, or when investigating flicker, popping, ghosting or another fault that only shows over time.
+---
+
+# Verifying In A Running Game
+
+The test suites do not cross the JNI boundary and do not render, so a rendering
+change is unverified until someone has looked at it in a running game. You can
+be that someone: the game can be launched, driven, and read back without a
+person at the keyboard.
+
+This is guidance, not a procedure. Decide what the change could have broken,
+pick the evidence that would show it, and use as little of what follows as
+answers the question. Every task needs its own scene and its own evidence.
+
+## What You Have
+
+| To | Use |
+|---|---|
+| Make a world to build a scene in | `tools\rtx.bat world new <name>`: a flat, empty world that allows commands and holds still |
+| Start the game | `tools\rtx.bat launch`, optionally `--world <name> --loader <id>`; it builds, installs and starts through a signed-in Prism, and returns when the game exits, so run it in the background. `tools\rtx.bat doctor` says whether a launch would be blocked |
+| Wait, send commands and keys, screenshot, close | `tools\rtx.bat session ...`, or `session run <steps file>` for many steps in one process |
+| Know the scene has stopped changing | `/rtx settle [quietFrames] [timeoutSeconds]` |
+| Put the camera somewhere and keep it there | `/rtx camera hold [x y z yaw pitch]`, `/rtx camera release` |
+| Change the renderer without a restart | `/rtx option <key> [value]` for runtime options, `/rtx setting <id> [value]` for the mod's own |
+| See more than the final image | `/rtx capture burst [frames] [id]`, then `tools\rtx.bat burst analyze <folder>` |
+| Tell what changed between two revisions | `tools\rtx.bat burst compare <before> <after> [--floor <before-again>]` |
+| Read state as text | `/rtx status`, `/rtx lights`, `logs/latest.log`, `rtx-remix/logs/remix-dxvk.log` |
+
+[Driving A Running Client](../../../tools/docs/SESSIONS.md) has the commands, the
+steps-file format, and how to read a burst. The
+[In-Game Guide](../../../docs/IN_GAME_GUIDE.md) lists every `/rtx` command.
+[Rendering Diagnostics](../../../docs/RENDERING_DIAGNOSTICS.md) says what a
+symptom usually means.
+
+## Choosing Evidence
+
+**Text first.** `/rtx status`, a settle reply, and new warnings or errors in the
+two logs are cheap to read and often answer the question. A still scene whose
+counts keep moving is churning. Open images when a number or the task calls for
+them.
+
+**A screenshot** shows the final image at one instant. Take the before and the
+after from the same held pose, after a settle, at the same time of day.
+
+**A burst** shows change over time and separates stages. It dumps the final
+image and the surface inputs behind it from consecutive frames, and the
+analysis reports how much each one varied and where. A steady input under a
+varying final image points at lighting or denoising; an input that varies in a
+still scene points at capture or materials. Animated things and path-tracing
+noise vary by design, so have something to compare with: the same pose on the
+base revision, or a plain opaque surface in the same frame.
+
+**A comparison of two bursts** says what a change did. Two launches never
+match pixel for pixel: the same revision captured twice differs at a few
+percent of the final image and almost nowhere in the surface geometry. `burst
+compare` excuses what varies inside a burst, and with a second capture of the
+base revision as `--floor`, what differs between any two runs. Read its result
+against that floor, and take mobs, particles and clouds out of a scene you mean
+to compare, because nothing can excuse those.
+
+**A Remix debug view** isolates one input: texture coordinates, normals,
+emission, mesh identity. Switch it live with
+`/rtx option rtx.debugView.debugViewIdx <index>` and `0` to turn it off. The
+indices belong to the pinned runtime;
+[Getting Started](../../../docs/GETTING_STARTED.md#viewing-a-remix-debug-view)
+lists useful ones.
+
+**A camera path with the fixed clock** gives the same pose on the same frame
+number in two builds, for faults that only show in motion. See
+[Camera Paths](../../../docs/CAMERA_PATHS.md) and
+[Benchmarking](../../../tools/docs/BENCHMARKING.md).
+
+## Building A Scene
+
+Most checks need a scene made for them. `tools\rtx.bat world new <name>` writes
+a flat, empty world under `tools/assets/worlds/<name>/` without the game:
+creative mode, commands allowed, and nothing that moves by itself (no daylight
+cycle, weather, mob spawning, fire spread or random ticks, time at noon). Its
+data pack has one function, `scene:build`, in
+`world/datapacks/scene/data/scene/function/build.mcfunction`: put the scene
+there. `launch --world <name>` stages the world, and each launch stages it
+again, so whatever the function builds is rebuilt every time. An existing save
+becomes a fixture the same way with `world import <save> --name <name>`.
+
+Facts about datapacks on 1.21.1:
+
+- `pack_format` is 48 and the folders are singular: `function/`,
+  `tags/function/`.
+- A `load` function runs before the player has joined. Anything that needs the
+  player (a teleport, an item in the hand) goes in a function the session calls
+  with `/function` after `session wait`.
+- `/function`, `/setblock`, `/time`, `/weather` and `/gamemode` need a world
+  that allows commands. The `/rtx` commands do not.
+- With `gamerule sendCommandFeedback false` and `logAdminCommands true`, a
+  function still logs `Running function <name>`, which is the line to expect.
+- `gamerule doDaylightCycle false` stops the clock; `/rtx camera time <ticks>`
+  sets it and needs no commands allowed.
+
+A flat world, a fixed time, weather off and mob spawning off keep a scene still
+enough that what varies is what you are testing.
+
+## A Worked Example
+
+[example/](example/) holds one small check from end to end, to adapt rather than
+to follow: [build.mcfunction](example/build.mcfunction) is a scene, and
+[steps.txt](example/steps.txt) captures it, removes one block, and captures it
+again.
+
+```batch
+tools\rtx.bat world new scratch
+copy .claude\skills\verify-in-game\example\build.mcfunction tools\assets\worlds\scratch\world\datapacks\scene\data\scene\function\build.mcfunction
+tools\rtx.bat launch --world scratch
+tools\rtx.bat session run .claude\skills\verify-in-game\example\steps.txt
+tools\rtx.bat burst compare 1 2 --wait 60
+tools\rtx.bat session close
+```
+
+`launch` returns when the game exits, so it runs in the background while the
+rest runs. The comparison names the removed block's screen cell in `albedo`,
+`normal` and `linearZ`, and writes one image with before, after and change for
+every channel.
+
+## Easy To Trip On
+
+- **An unfocused window renders at 10 FPS by default**, and your session is
+  usually unfocused. `/rtx setting framerate.unfocused max` lifts it for the
+  session.
+- **An open screen swallows chat.** Give `session command` an `--expect` so a
+  lost command is noticed. Escape with no screen open opens the pause menu,
+  which pauses a single-player world.
+- **`F2` reads Minecraft's framebuffer**, not what the window presents. Frame
+  generation and the world-loading screen are composed later, so a fault there
+  needs a capture of the window.
+- **`F1` hides the first-person hand as well as the HUD.** Do not use it for a
+  held-item check.
+- **Chat stays in a screenshot for ten seconds** after the last reply, and a
+  settle reply differs between runs. Sleep eleven seconds before a screenshot
+  you will compare. A burst's images have no HUD or chat.
+- **A burst's reply means it started.** `burst analyze --wait` waits for the
+  files. Each burst in a session needs a new id.
+- **One client per checkout, and no Gradle while it runs.** Close the game
+  before building again, or use another worktree.
+- **A burst needs a runtime that has it.** The command says when the staged
+  runtime does not. Twelve frames are about 200 MB; delete bursts you are done
+  with.
+- **The first launch on a machine compiles shaders** and the first sight of
+  anything builds its geometry. A settle waits those out; a fixed sleep guesses.
+- **A change made with `/rtx option` or `/rtx setting` lasts for the session.**
+  Put back what you changed if the session goes on to other checks.
+
+## Saying What You Found
+
+State what you looked at and what you saw: the scene, the pose, the revision,
+and the evidence, with the before and after for a visual change. If you could
+not launch, or looked at less than the change touches, say that instead of
+implying the change was seen working.

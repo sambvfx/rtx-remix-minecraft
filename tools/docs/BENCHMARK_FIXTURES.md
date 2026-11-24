@@ -162,6 +162,13 @@ tools\rtx.bat world launch MyWorld --version v0.1.0 --resource-pack none
 A relative save directory, here or in `world update --source`, starts at the
 repository root, not the directory you run the command from.
 
+For a test scene rather than a benchmark, `tools\rtx.bat world new <name>`
+writes a fixture from nothing instead of importing one: a flat, empty world in
+creative mode that allows commands, with the daylight cycle, weather, mob
+spawning, fire spread and random ticks off, and a data pack whose `scene:build`
+function is where the scene goes. See
+[Driving A Running Client](SESSIONS.md).
+
 In game, make the world changes and record the `benchmark` camera:
 
 ```text

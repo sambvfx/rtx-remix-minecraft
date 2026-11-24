@@ -219,6 +219,7 @@ public class RemixRenderer {
     private final PerformanceTimer perfTimer = new PerformanceTimer();
     private final CameraController cameraController = new CameraController();
     private final BenchmarkController benchmarkController = new BenchmarkController(cameraController);
+    private final SceneSettle sceneSettle = new SceneSettle();
     private int perfCamera = -1;
     private int perfLights = -1;
     private int perfChunkGen = -1;
@@ -1314,6 +1315,7 @@ public class RemixRenderer {
             return;
         }
         benchmarkController.onMinecraftRenderFrameEnd(fullFrameNanos, perfTimer);
+        sceneSettle.onFrameEnd(this, fullFrameNanos);
     }
 
     /**
@@ -1735,6 +1737,10 @@ public class RemixRenderer {
 
     public BenchmarkController getBenchmarkController() {
         return benchmarkController;
+    }
+
+    public SceneSettle getSceneSettle() {
+        return sceneSettle;
     }
 
     public CameraController getCameraController() {

@@ -381,7 +381,7 @@ public class BenchmarkController {
         return client.screen == null ? "none" : client.screen.getClass().getName();
     }
 
-    static boolean isWorldLoadScreenName(String screenSimpleName) {
+    public static boolean isWorldLoadScreenName(String screenSimpleName) {
         return screenSimpleName.contains("LevelLoading") || screenSimpleName.contains("DownloadingTerrain");
     }
 

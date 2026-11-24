@@ -75,6 +75,24 @@ class InGameGuideCommandTest {
     private static final Pattern DOCUMENTED_COMMAND = Pattern.compile(
             "/rtx(?:\\s+([A-Za-z][A-Za-z0-9_-]*))?(?:\\s+([A-Za-z][A-Za-z0-9_-]*))?");
 
+    /**
+     * Guidance for scripts and agents, where a command appears in prose, code
+     * spans, and step files rather than in a table of its own.
+     */
+    private static final List<Path> GUIDANCE = List.of(
+            Path.of("tools", "docs", "SESSIONS.md"),
+            Path.of(".claude", "skills", "verify-in-game", "SKILL.md"),
+            Path.of(".claude", "skills", "verify-in-game", "example", "steps.txt"));
+
+    /**
+     * A command path anywhere in a line. A literal has to end its word, so an
+     * argument such as {@code rtx.debugView.debugViewIdx} or
+     * {@code framerate.unfocused} after {@code /rtx option} or
+     * {@code /rtx setting} is not taken for a subcommand.
+     */
+    private static final Pattern GUIDANCE_COMMAND = Pattern.compile(
+            "/rtx(?: +([A-Za-z][A-Za-z0-9_-]*)(?![A-Za-z0-9_.-]))?(?: +([A-Za-z][A-Za-z0-9_-]*)(?![A-Za-z0-9_.-]))?");
+
     @Test
     void everyDocumentedCommandIsRegistered() {
         Map<String, Set<String>> children = registeredCommandTree();
@@ -98,6 +116,42 @@ class InGameGuideCommandTest {
 
         assertTrue(missing.isEmpty(),
                 GUIDE + " documents commands the tree in " + COMMAND_SOURCES + " does not build:\n"
+                        + String.join("\n", new TreeSet<>(missing)));
+    }
+
+    /**
+     * The guidance is read by agents that act on it, so a command it names
+     * that the mod no longer has is a dead end rather than a typo.
+     */
+    @Test
+    void everyCommandInTheGuidanceIsRegistered() {
+        Map<String, Set<String>> children = registeredCommandTree();
+        List<String> missing = new ArrayList<>();
+        int found = 0;
+        for (Path document : GUIDANCE) {
+            Matcher matcher = GUIDANCE_COMMAND.matcher(read(document));
+            while (matcher.find()) {
+                String first = matcher.group(1);
+                String second = matcher.group(2);
+                if (first == null) {
+                    continue;
+                }
+                found++;
+                if (!isFirstLevel(children, first)) {
+                    missing.add(document + ": /rtx " + first + ": '" + first + "' is not registered under /rtx");
+                } else if (second != null && !children.getOrDefault(first, Set.of()).contains(second)) {
+                    missing.add(document + ": /rtx " + first + " " + second + ": '" + second
+                            + "' is not registered under '" + first + "'");
+                }
+            }
+        }
+
+        assertTrue(found > 20,
+                GUIDANCE + " name only " + found + " commands. Either they lost their commands or "
+                        + GUIDANCE_COMMAND.pattern() + " no longer matches how they are written.");
+        assertTrue(missing.isEmpty(),
+                "The guidance names commands the tree in " + COMMAND_SOURCES + " does not build. If a word"
+                        + " after a command is prose, put the command in a code span:\n"
                         + String.join("\n", new TreeSet<>(missing)));
     }
 

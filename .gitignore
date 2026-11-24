@@ -48,8 +48,9 @@ ignore/
 metrics.txt
 sample-report/
 
-# Agent scratch directories
-.claude/
+# Agent scratch directories. The shared skills under .claude/skills are tracked.
+.claude/*
+!.claude/skills/
 .codex
 .worktrees/
 

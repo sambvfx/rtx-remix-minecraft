@@ -109,6 +109,10 @@ tools\rtx.bat target-status --minecraft-version 1.21.1
 tools\rtx.bat run --runs 1
 tools\rtx.bat run --world MyWorld --camera benchmark --resource-pack none
 tools\rtx.bat open
+tools\rtx.bat session status
+tools\rtx.bat session run steps.txt
+tools\rtx.bat burst analyze <burst-folder>
+tools\rtx.bat burst compare <before> <after>
 tools\rtx.bat check
 ```
 
@@ -134,6 +138,16 @@ the second benchmarks a save you imported and recorded a camera for.
   public-boundary gate.
   Use the uv-locked gate, not globally installed Ruff or ty;
   `--no-types` deliberately skips type checks.
+- `rtx.bat world new <name>` writes a flat, empty world that allows commands,
+  without the game, for building a test scene in.
+- `rtx.bat session` drives the checkout's running client: it waits for the
+  join, types chat commands and reads their replies from the log, presses
+  keys, takes screenshots, and closes the game, one step per call or a file of
+  steps with `session run`. It never launches the game. `rtx.bat burst analyze`
+  turns a `/rtx capture burst` folder into previews, per-pixel variation
+  images, and numbers, and `rtx.bat burst compare` reports what changed between
+  two bursts above the noise between runs. See
+  [Driving A Running Client](docs/SESSIONS.md).
 - `rtx.bat diag hang --pid N` captures `jstack.txt` and a full `native.dmp`
   under `hang-dumps/<yyyyMMdd_HHmmss>/` in the game directory without killing
   the process. The dump holds the game's memory, including your signed-in
@@ -397,6 +411,8 @@ when `PUBLIC_COMMIT_RANGE` is set; standard sign-off and review trailers are exe
   updating the runtime, integrated wrapper, and mod together.
 - [Camera paths](../docs/CAMERA_PATHS.md): the in-game commands, the playback
   clocks, the JSON schema, and where recordings live.
+- [Driving a running client](docs/SESSIONS.md): the `session` commands, steps
+  files, and reading and comparing burst captures.
 - [Benchmarking](docs/BENCHMARKING.md): how a run works, commands,
   configuration, artifacts, comparisons, and the stall watchdogs.
 - [Benchmark fixtures](docs/BENCHMARK_FIXTURES.md): world and camera fixture
@@ -423,6 +439,9 @@ when `PUBLIC_COMMIT_RANGE` is set; standard sign-off and review trailers are exe
 | `config.local.json` | Ignored local choices and mutable pin/SDK state |
 | `docs/` | Benchmark, fixture, profiler, and developer-launcher documentation |
 | `src/rtx_tools/diagnostics.py`, `src/rtx_tools/_diag_win32.py` | Hang capture and Win32 focus cycling |
+| `src/rtx_tools/session.py` | Driving a running client: discovery, keys, chat commands, screenshots, steps files |
+| `src/rtx_tools/burst.py` | Decoding and analysing a Remix burst capture |
+| `src/rtx_tools/scratch_world.py` | Writing a flat world for a test scene from nothing |
 | `results/` | Benchmark manifests, captures, and generated dashboard. Outputs are git-ignored |
 | `tracy-tools/` | Downloaded Tracy capture and export binaries. Git-ignored |
 | `assets/` | Locally imported or fetched worlds and resource packs in ignored subdirectories; authored screenshot sets under `shots/` |

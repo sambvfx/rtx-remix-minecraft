@@ -114,8 +114,9 @@ that implementation.
 
 Mod-built material parameters are not automatically exposed as `rtx.*` options.
 `SetConfigVariable` accepts registered options and valid keys in registered
-dynamic namespaces, not arbitrary material fields, and the Remix C API has no
-config read-back operation. A tunable mod-built material parameter therefore
+dynamic namespaces, not arbitrary material fields, and `GetConfigVariableResolved`
+reads back the same options and nothing else. A tunable mod-built material
+parameter therefore
 needs a mod-owned setting that the mod parses unless the runtime explicitly
 exposes it.
 
@@ -143,3 +144,13 @@ a clean input with a defect only in the final image points toward shading or
 denoising. Include player coordinates in the report and compare the same pose,
 settings and resource pack. The [contribution guide](../CONTRIBUTING.md#visual-comparisons)
 explains repeatable captures.
+
+A fault that only shows over time, such as flicker or popping, does not show in
+one screenshot. `/rtx capture burst` saves the final image and the surface
+inputs behind it from consecutive frames, and `tools\rtx.bat burst analyze`
+reports how much each one varied and where. The same split applies: an input
+that varies in a still scene points toward capture or materials, and steady
+inputs under a varying final image point toward lighting or denoising.
+`tools\rtx.bat burst compare` reports what differs between a burst from the base
+revision and one from the change, above the noise between runs. See
+[Driving A Running Client](../tools/docs/SESSIONS.md#reading-a-burst).

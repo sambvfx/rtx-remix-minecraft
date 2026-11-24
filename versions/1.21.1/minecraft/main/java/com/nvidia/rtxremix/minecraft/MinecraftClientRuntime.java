@@ -348,6 +348,7 @@ public final class MinecraftClientRuntime implements MinecraftRuntime.Host {
     private static void releaseWorldSession(RemixRenderer renderer) {
         renderer.getBenchmarkController().onDisconnect(renderer.getPerfTimer());
         renderer.getCameraController().resetSession();
+        renderer.getSceneSettle().cancel();
         releaseWorldState(renderer);
     }
 
@@ -374,10 +375,11 @@ public final class MinecraftClientRuntime implements MinecraftRuntime.Host {
         // but preserve an idle pending benchmark: QuickPlay's initial JOIN is
         // the event that pending trigger is waiting for.
         renderer.getBenchmarkController().onWorldJoin(renderer.getPerfTimer());
-        if (renderer.getCameraController().state()
-                != CameraController.State.IDLE) {
+        if (renderer.getCameraController().state() != CameraController.State.IDLE
+                || renderer.getCameraController().isHolding()) {
             renderer.getCameraController().resetSession();
         }
+        renderer.getSceneSettle().cancel();
         releaseWorldState(renderer);
         ZoneRegistry zones = renderer.getZoneRegistry();
         restoreWorldSavedZones(client, renderer, zones);

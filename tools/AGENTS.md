@@ -27,6 +27,7 @@ organize that contract:
 3. `docs/BENCHMARK_FIXTURES.md` for world/camera fixture workflows
 4. `docs/LAUNCHER.md` for the dashboard, SDK choices, and client ownership
 5. `docs/PROFILING.md` for JFR and Tracy analysis
+6. `docs/SESSIONS.md` for driving a running client and reading a burst capture
 
 ## Primary Commands
 
@@ -103,6 +104,18 @@ Identify development clients by command line and PID, never only window title,
 and run at most one client per checkout's game directory. The benchmark runner's
 `kill_leftovers()` is machine-wide, not checkout-scoped. Read
 `docs/LAUNCHER.md` Development Clients before working on a shared machine.
+
+`rtx.bat session` drives a client that is already running and must never start
+one: a launch stays with the client launcher above. It finds the client through
+`find_checkout_java_processes` and a visible game window owned by that PID, so
+keep that matcher true to every command line a checkout's client can have. It
+posts window messages rather than moving real input, and it reads a command's
+reply from `latest.log` rather than assuming the input landed. `rtx.bat burst
+analyze` and `burst compare` only read the folders they are given. Keep the
+channel decoders in `src/rtx_tools/burst.py` matched to what the runtime
+writes. A comparison never subtracts two captures directly: it counts a pixel
+only above the noise measured at that pixel, because two launches of one
+revision do not match.
 
 `rtx.bat diag hang` captures Java and native stacks without killing the target.
 `rtx.bat diag focus-torture` cycles focus and minimize/restore, suspends a hung

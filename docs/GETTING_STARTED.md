@@ -458,10 +458,14 @@ mod reads, are in [Tuning](TUNING.md).
 
 ## Viewing A Remix Debug View
 
-`tools\rtx.bat launch` starts Prism with the shell's environment, and Prism
-passes it on to the game. Set a debug-view override there instead of editing
-`rtx.conf` in the game directory, which every launch replaces, or saving a User
-Setting through Alt+X:
+In a running game, `/rtx option rtx.debugView.debugViewIdx <index>` switches to
+a debug view and `0` returns to the normal image. It lasts for the session and
+needs no restart.
+
+To start in a debug view, set the override in the shell: `tools\rtx.bat launch`
+starts Prism with the shell's environment, and Prism passes it on to the game.
+Do that instead of editing `rtx.conf` in the game directory, which every launch
+replaces, or saving a User Setting through Alt+X:
 
 ```powershell
 $env:DXVK_RTX_DEBUG_VIEW_INDEX = 51
@@ -470,7 +474,8 @@ $env:DXVK_RTX_DEBUG_VIEW_INDEX = 51
 Remove-Item Env:DXVK_RTX_DEBUG_VIEW_INDEX
 ```
 
-The runtime reads the override at startup, so changing it needs a relaunch.
+The runtime reads the environment override at startup, so changing that needs a
+relaunch.
 The authority for the numbers is `DEBUG_VIEW_*` in the matching dxvk-remix
 revision's `src/dxvk/shaders/rtx/utility/debug_view_indices.h`. This mod's CI
 cannot detect renumbering there. Useful values in the pinned runtime are:

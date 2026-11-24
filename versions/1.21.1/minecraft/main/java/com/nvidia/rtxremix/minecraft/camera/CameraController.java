@@ -72,6 +72,8 @@ public final class CameraController {
     private String loadedPathName;
     private CameraPath loadedPath;
     private String lastError = "";
+    /** The pose {@link #onFrameStart} reapplies while the controller is idle, or {@code null}. */
+    private HeldPose heldPose;
 
     private final List<CameraPath.Waypoint> recordedWaypoints = new ArrayList<>();
     private StorageTargets recordingTargets;
@@ -146,6 +148,9 @@ public final class CameraController {
         }
 
         if (state != State.PLAYING) {
+            if (state == State.IDLE && heldPose != null && hasPlayerAndWorld(client)) {
+                holdPose(client, heldPose.x(), heldPose.y(), heldPose.z(), heldPose.yaw(), heldPose.pitch());
+            }
             return;
         }
         if (!isActive(client)) {
@@ -202,6 +207,7 @@ public final class CameraController {
      */
     public void resetSession() {
         state = State.IDLE;
+        heldPose = null;
         managedTarget = null;
         armedPathName = null;
         recordedWaypoints.clear();
@@ -282,6 +288,7 @@ public final class CameraController {
         recordedWaypoints.clear();
         recordingTargets = null;
         resetRecordingClock();
+        heldPose = null;
         state = State.ARMED;
         clearError();
         return "Camera recording armed for '" + armedPathName
@@ -477,6 +484,7 @@ public final class CameraController {
         playbackLastNanos = nowNanos();
         // Anchor on the first eligible world render so t=0 is actually
         // presented and command-to-render latency is not charged.
+        heldPose = null;
         state = State.PLAYING;
         if (hasPlayerAndWorld(client)) {
             applyLoadedPath(client, 0L);
@@ -543,6 +551,7 @@ public final class CameraController {
         long clampedTimeMs = clamp(timeMs, 0L, durationMs());
         playbackTimeline.reset(clampedTimeMs);
         playbackLastNanos = nowNanos();
+        heldPose = null;
 
         Minecraft client = Minecraft.getInstance();
         if (hasPlayerAndWorld(client)) {
@@ -590,10 +599,12 @@ public final class CameraController {
 
     public String status() {
         return switch (state) {
-            case IDLE -> loadedPath == null
+            case IDLE -> (loadedPath == null
                     ? "Camera: idle"
                     : "Camera: idle | loaded '" + loadedPathName + "' | "
-                            + formatSeconds(positionMs()) + "s/" + formatSeconds(durationMs()) + "s";
+                            + formatSeconds(positionMs()) + "s/" + formatSeconds(durationMs()) + "s")
+                    + (heldPose == null ? "" : String.format(Locale.ROOT, " | held at %.3f %.3f %.3f yaw %.2f pitch %.2f",
+                            heldPose.x(), heldPose.y(), heldPose.z(), heldPose.yaw(), heldPose.pitch()));
             case ARMED -> "Camera: armed '" + armedPathName + "' | press R to record";
             case RECORDING -> "Camera: recording '" + armedPathName + "' | "
                     + formatSeconds(recordingElapsedMs()) + "s | "
@@ -821,9 +832,7 @@ public final class CameraController {
         if (!hasPlayerAndWorld(client)) {
             return;
         }
-        LocalPlayer player = client.player;
-        player.moveTo(shot.x(), shot.y(), shot.z(), shot.yaw(), shot.pitch());
-        player.setDeltaMovement(0.0, 0.0, 0.0);
+        holdPose(client, shot.x(), shot.y(), shot.z(), shot.yaw(), shot.pitch());
         applyTimeOfDay(client, shot.timeOfDay());
     }
 
@@ -833,6 +842,66 @@ public final class CameraController {
      * the server's view of the player, and so its chunk filter, behind.
      */
     public void teleportToStillShot(Minecraft client, StillShot shot) {
+        teleportServerPlayer(client, shot.x(), shot.y(), shot.z(), shot.yaw(), shot.pitch());
+    }
+
+    /** A pose to keep the player at: the position of its feet and its view angles. */
+    public record HeldPose(double x, double y, double z, float yaw, float pitch) {}
+
+    /**
+     * Keeps the player at a pose from now on, against gravity, knockback, and
+     * a mouse that moves while the window has focus. The hold applies each
+     * frame while no camera path is armed, recording, or playing, and ends
+     * with {@link #release()}, a path command, or leaving the world.
+     *
+     * @param pose the pose to hold, or {@code null} for where the player is now
+     */
+    public String hold(HeldPose pose) {
+        if (state != State.IDLE) {
+            return fail("Cannot hold a pose while a camera path is armed, recording, or playing; stop it first.");
+        }
+        Minecraft client = Minecraft.getInstance();
+        if (!hasPlayerAndWorld(client)) {
+            return fail("No world loaded.");
+        }
+        LocalPlayer player = client.player;
+        HeldPose held = pose != null
+                ? pose
+                : new HeldPose(player.getX(), player.getY(), player.getZ(), player.getYRot(), player.getXRot());
+        if (pose != null) {
+            teleportServerPlayer(client, held.x(), held.y(), held.z(), held.yaw(), held.pitch());
+        }
+        heldPose = held;
+        holdPose(client, held.x(), held.y(), held.z(), held.yaw(), held.pitch());
+        clearError();
+        String message = String.format(Locale.ROOT, "Camera held at %.3f %.3f %.3f yaw %.2f pitch %.2f",
+                held.x(), held.y(), held.z(), held.yaw(), held.pitch());
+        LOGGER.info(message);
+        return message;
+    }
+
+    public String release() {
+        clearError();
+        if (heldPose == null) {
+            return "Camera is not held.";
+        }
+        heldPose = null;
+        LOGGER.info("Camera released");
+        return "Camera released";
+    }
+
+    public boolean isHolding() {
+        return heldPose != null;
+    }
+
+    private static void holdPose(Minecraft client, double x, double y, double z, float yaw, float pitch) {
+        LocalPlayer player = client.player;
+        player.moveTo(x, y, z, yaw, pitch);
+        player.setDeltaMovement(0.0, 0.0, 0.0);
+    }
+
+    private static void teleportServerPlayer(
+            Minecraft client, double x, double y, double z, float yaw, float pitch) {
         MinecraftServer server = client.getSingleplayerServer();
         if (server == null || client.player == null) {
             return;
@@ -843,8 +912,7 @@ public final class CameraController {
             if (serverPlayer == null) {
                 return;
             }
-            serverPlayer.teleportTo(serverPlayer.serverLevel(),
-                    shot.x(), shot.y(), shot.z(), shot.yaw(), shot.pitch());
+            serverPlayer.teleportTo(serverPlayer.serverLevel(), x, y, z, yaw, pitch);
             serverPlayer.setDeltaMovement(0.0, 0.0, 0.0);
         });
     }

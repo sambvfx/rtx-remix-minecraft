@@ -1,0 +1,26 @@
+# The worked example: capture a scene, change one thing, capture it again.
+# Run it against a game that is already up:  tools\rtx.bat session run .claude\skills\verify-in-game\example\steps.txt
+# It expects a world made by `tools\rtx.bat world new` with example\build.mcfunction as its scene:build.
+
+# The game can take commands only once the loading screen has gone.
+wait
+# An unfocused window renders at 10 FPS unless told otherwise.
+command "/rtx setting framerate.unfocused max" --expect "Setting framerate.unfocused"
+command "/function scene:build" --expect "Running function scene:build"
+command "/rtx camera hold 8.5 64 2.5 0 6" --expect "Camera held"
+command "/rtx settle" --expect "Scene settled" --timeout 90
+
+# Before: a burst for the numbers, and a screenshot once chat has faded.
+command "/rtx capture burst 12 1" --expect "Burst capture 1: 12 frames"
+sleep 11
+screenshot
+
+# The change under test. Here it is one block removed; for a code change it would be a second launch
+# of the other revision, at the same pose.
+command "/setblock 5 64 8 minecraft:air" --expect "Changed the block"
+command "/rtx settle" --expect "Scene settled" --timeout 90
+
+# After.
+command "/rtx capture burst 12 2" --expect "Burst capture 2: 12 frames"
+sleep 11
+screenshot

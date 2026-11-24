@@ -24,6 +24,9 @@ import com.nvidia.rtxremix.minecraft.logic.MarkerBlockScanner;
 import com.nvidia.rtxremix.minecraft.logic.ZoneDefinition;
 import com.nvidia.rtxremix.minecraft.logic.ZonePersistentState;
 import com.nvidia.rtxremix.minecraft.logic.ZoneRegistry;
+import com.nvidia.rtxremix.minecraft.settings.RtxSetting;
+import com.nvidia.rtxremix.minecraft.settings.RtxSettingText;
+import com.nvidia.rtxremix.minecraft.settings.RtxSettings;
 import com.nvidia.rtxremix.minecraft.sky.SkyLightRenderer;
 import com.nvidia.rtxremix.minecraft.sky.SkyRenderer;
 import com.nvidia.rtxremix.minecraft.terrain.ChunkManager;
@@ -533,6 +536,10 @@ public final class RtxClientCommands<S> {
             .then(benchmarkCommand())
             .then(cameraCommand())
             .then(shotCommand())
+            .then(captureCommand())
+            .then(optionCommand())
+            .then(settleCommand())
+            .then(settingCommand())
         );
     }
 
@@ -1206,6 +1213,28 @@ public final class RtxClientCommands<S> {
                 }))
             .then(literal("status")
                 .executes(context -> cameraStatus(context.getSource())))
+            .then(literal("hold")
+                .executes(context -> holdCamera(context.getSource(), null))
+                .then(argument("x", DoubleArgumentType.doubleArg())
+                    .then(argument("y", DoubleArgumentType.doubleArg())
+                        .then(argument("z", DoubleArgumentType.doubleArg())
+                            .then(argument("yaw", FloatArgumentType.floatArg())
+                                .then(argument("pitch", FloatArgumentType.floatArg(-90.0f, 90.0f))
+                                    .executes(context -> holdCamera(
+                                            context.getSource(),
+                                            new CameraController.HeldPose(
+                                                    DoubleArgumentType.getDouble(context, "x"),
+                                                    DoubleArgumentType.getDouble(context, "y"),
+                                                    DoubleArgumentType.getDouble(context, "z"),
+                                                    FloatArgumentType.getFloat(context, "yaw"),
+                                                    FloatArgumentType.getFloat(context, "pitch"))))))))))
+            .then(literal("release")
+                .executes(context -> {
+                    CameraController controller = getCameraControllerForCommand(context.getSource());
+                    if (controller == null) return 0;
+                    feedback(context.getSource(), Component.literal(controller.release()));
+                    return 1;
+                }))
             .then(literal("time")
                 .then(literal("day")
                     .executes(context -> setCameraTime(context.getSource(), 1000)))
@@ -1223,6 +1252,185 @@ public final class RtxClientCommands<S> {
                         long ticks = LongArgumentType.getLong(context, "ticks");
                         return setCameraTime(context.getSource(), ticks);
                     })));
+    }
+
+    /**
+     * Diagnostic captures written by the Remix runtime. A burst dumps the
+     * final image and the screen-aligned surface inputs behind it from each of
+     * a run of consecutive frames, so a fault that only shows over time can be
+     * traced to the input that changed. The runtime owns the images, so this
+     * only writes the options that request the dump.
+     */
+    LiteralArgumentBuilder<
+            S> captureCommand() {
+        return literal("capture")
+            .then(literal("burst")
+                .executes(context -> startBurstCapture(
+                        context.getSource(), DEFAULT_BURST_FRAMES, nextBurstId()))
+                .then(argument("frames", IntegerArgumentType.integer(1, MAX_BURST_FRAMES))
+                    .executes(context -> startBurstCapture(
+                            context.getSource(),
+                            IntegerArgumentType.getInteger(context, "frames"),
+                            nextBurstId()))
+                    .then(argument("id", IntegerArgumentType.integer(1))
+                        .executes(context -> startBurstCapture(
+                                context.getSource(),
+                                IntegerArgumentType.getInteger(context, "frames"),
+                                IntegerArgumentType.getInteger(context, "id"))))));
+    }
+
+    /**
+     * Reads or writes one Remix runtime option by its full name while the game
+     * runs, such as {@code rtx.debugView.debugViewIdx}. A write lasts for the
+     * session and resolves a frame or more later, as any write through the
+     * Remix API does.
+     */
+    LiteralArgumentBuilder<
+            S> optionCommand() {
+        return literal("option")
+            .then(argument("key", StringArgumentType.word())
+                .executes(context -> readRemixOption(
+                        context.getSource(), StringArgumentType.getString(context, "key")))
+                .then(argument("value", StringArgumentType.greedyString())
+                    .executes(context -> writeRemixOption(
+                            context.getSource(),
+                            StringArgumentType.getString(context, "key"),
+                            StringArgumentType.getString(context, "value")))));
+    }
+
+    /**
+     * Reads or changes one of the mod's own settings by id, the ones the RTX
+     * Remix Settings screen shows, such as {@code framerate.unfocused}. A
+     * change applies at once and is not saved, so it lasts for the session.
+     */
+    LiteralArgumentBuilder<
+            S> settingCommand() {
+        return literal("setting")
+            .executes(context -> listSettings(context.getSource()))
+            .then(argument("id", StringArgumentType.word())
+                .executes(context -> changeSetting(
+                        context.getSource(), StringArgumentType.getString(context, "id"), null))
+                .then(argument("value", StringArgumentType.word())
+                    .executes(context -> changeSetting(
+                            context.getSource(),
+                            StringArgumentType.getString(context, "id"),
+                            StringArgumentType.getString(context, "value")))));
+    }
+
+    private int listSettings(S source) {
+        RtxSettings settings = runtime.settings();
+        if (settings == null) {
+            feedback(source, Component.literal("Settings are unavailable: the Remix renderer is not initialized"));
+            return 0;
+        }
+        for (RtxSetting<?> setting : settings.all()) {
+            feedback(source, Component.literal("  " + RtxSettingText.describe(setting)));
+        }
+        return 1;
+    }
+
+    private int changeSetting(S source, String id, String value) {
+        RtxSettings settings = runtime.settings();
+        RtxSetting<?> setting = settings != null ? settings.byId(id) : null;
+        String message;
+        int result = 1;
+        if (setting == null) {
+            message = settings == null
+                    ? "Setting " + id + " NOT read: the Remix renderer is not initialized"
+                    : "Setting " + id + " NOT found; /rtx setting lists the ids";
+            result = 0;
+        } else if (value == null) {
+            message = "Setting " + RtxSettingText.describe(setting);
+        } else {
+            try {
+                RtxSettingText.apply(setting, value);
+                message = "Setting " + RtxSettingText.describe(setting) + ", for this session";
+            } catch (IllegalArgumentException e) {
+                message = "Setting NOT changed: " + e.getMessage();
+                result = 0;
+            }
+        }
+        LOGGER.info(message);
+        feedback(source, Component.literal(message));
+        return result;
+    }
+
+    private int readRemixOption(S source, String key) {
+        RemixRenderer renderer = renderer();
+        if (renderer == null || !renderer.isInitialized() || renderer.getRemixApi() == null) {
+            feedback(source, Component.literal("Remix option NOT read: the Remix runtime is unavailable"));
+            return 0;
+        }
+        String message;
+        int result = 1;
+        try {
+            message = "Remix option " + key + " = " + renderer.getRemixApi().getConfigVariableResolved(key);
+        } catch (RuntimeException e) {
+            message = "Remix option " + key + " NOT read: " + e.getMessage();
+            result = 0;
+        }
+        LOGGER.info(message);
+        feedback(source, Component.literal(message));
+        return result;
+    }
+
+    private int writeRemixOption(S source, String key, String value) {
+        RemixRenderer renderer = renderer();
+        if (renderer == null || !renderer.isInitialized() || renderer.getRemixApi() == null) {
+            feedback(source, Component.literal("Remix option NOT set: the Remix runtime is unavailable"));
+            return 0;
+        }
+        String message;
+        int result = 1;
+        try {
+            renderer.getRemixApi().setConfigVariable(key, value);
+            message = "Remix option " + key + " set to " + value;
+        } catch (RuntimeException e) {
+            message = "Remix option " + key + " NOT set: " + e.getMessage();
+            result = 0;
+        }
+        LOGGER.info(message);
+        feedback(source, Component.literal(message));
+        return result;
+    }
+
+    private static final int DEFAULT_BURST_FRAMES = 8;
+    /** The runtime clamps to the same bound. */
+    private static final int MAX_BURST_FRAMES = 120;
+    /** The id of the last burst this session asked for; the runtime ignores the same id twice. */
+    private int lastBurstId;
+
+    private static int nextBurstId() {
+        return (int) (System.currentTimeMillis() / 1000L & 0x7fffffffL);
+    }
+
+    private int startBurstCapture(S source, int frames, int id) {
+        RemixRenderer renderer = renderer();
+        if (renderer == null || !renderer.isInitialized() || renderer.getRemixApi() == null) {
+            feedback(source, Component.literal("Burst capture did NOT start: the Remix runtime is unavailable"));
+            return 0;
+        }
+        if (id == lastBurstId) {
+            // The runtime starts a burst when the request id changes, so the same id again would do nothing.
+            feedback(source, Component.literal(
+                    "Burst capture did NOT start: id " + id + " was the last burst; use a new id"));
+            return 0;
+        }
+        try {
+            // The runtime reads the count when the request id changes.
+            renderer.getRemixApi().setConfigVariable("rtx.burstCapture.frameCount", Integer.toString(frames));
+            renderer.getRemixApi().setConfigVariable("rtx.burstCapture.requestId", Integer.toString(id));
+        } catch (RuntimeException e) {
+            LOGGER.warn("Burst capture {} did not start", id, e);
+            feedback(source, Component.literal(
+                    "Burst capture did NOT start: this Remix runtime has no burst capture (" + e.getMessage() + ")"));
+            return 0;
+        }
+        lastBurstId = id;
+        String message = "Burst capture " + id + ": " + frames + " frames to Screenshots/burst_" + id;
+        LOGGER.info(message);
+        feedback(source, Component.literal(message));
+        return 1;
     }
 
     /**
@@ -1276,6 +1484,50 @@ public final class RtxClientCommands<S> {
         for (String line : controller.describeStillShots(DOCS_SHOT_SET).split("\n")) {
             feedback(source, Component.literal(line));
         }
+        return 1;
+    }
+
+    private int holdCamera(S source, CameraController.HeldPose pose) {
+        CameraController controller = getCameraControllerForCommand(source);
+        if (controller == null) return 0;
+        feedback(source, Component.literal(controller.hold(pose)));
+        return controller.isHolding() ? 1 : 0;
+    }
+
+    /**
+     * Replies once the scene has stopped changing under the camera, so a
+     * script can wait for that instead of sleeping. The reply arrives some
+     * frames after the command, in chat and in the log.
+     */
+    LiteralArgumentBuilder<
+            S> settleCommand() {
+        return literal("settle")
+            .executes(context -> startSettle(
+                    context.getSource(), SceneSettle.DEFAULT_QUIET_FRAMES, SceneSettle.DEFAULT_TIMEOUT_SECONDS))
+            .then(argument("quietFrames", IntegerArgumentType.integer(1, 100_000))
+                .executes(context -> startSettle(
+                        context.getSource(),
+                        IntegerArgumentType.getInteger(context, "quietFrames"),
+                        SceneSettle.DEFAULT_TIMEOUT_SECONDS))
+                .then(argument("timeoutSeconds", IntegerArgumentType.integer(1, 3600))
+                    .executes(context -> startSettle(
+                            context.getSource(),
+                            IntegerArgumentType.getInteger(context, "quietFrames"),
+                            IntegerArgumentType.getInteger(context, "timeoutSeconds")))));
+    }
+
+    private int startSettle(S source, int quietFrames, int timeoutSeconds) {
+        RemixRenderer renderer = renderer();
+        if (renderer == null || !renderer.isInitialized()) {
+            feedback(source, Component.literal("Scene NOT settled: the Remix renderer is not initialized"));
+            return 0;
+        }
+        renderer.getSceneSettle().start(quietFrames, timeoutSeconds,
+                message -> feedback(source, Component.literal(message)));
+        // Acknowledged at once: the result line comes frames later, and a command that logs nothing looks lost.
+        String message = "Scene settle wait started: " + quietFrames + " quiet frames, timeout " + timeoutSeconds + " s";
+        LOGGER.info(message);
+        feedback(source, Component.literal(message));
         return 1;
     }
 
