@@ -142,7 +142,9 @@ the second benchmarks a save you imported and recorded a camera for.
   `--no-types` deliberately skips type checks.
 - `rtx.bat world new <name>` writes a flat, empty world that allows commands,
   without the game, for building a test scene in; `--scene <file>` gives it a
-  scene function.
+  scene function. `rtx.bat world stage <name> --game-dir <dir>` puts a world
+  fixture and the options a scripted session needs into the game directory of
+  a client the tools did not start.
 - `rtx.bat session` drives the checkout's running client: it waits for the
   join, types chat commands and prints what the game answered, waits for the
   scene and the image to settle, captures bursts, presses keys, takes

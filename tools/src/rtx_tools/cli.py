@@ -17,6 +17,7 @@ from . import (
     burst,
     client,
     diagnostics,
+    game_dir,
     install,
     launcher,
     loader_registry,
@@ -523,6 +524,23 @@ def cmd_world_new(args) -> int:
     else:
         print(f"Build the scene in: {function}")
     print(f"Launch it with: tools\\rtx.bat launch --world {target.name}")
+    return 0
+
+
+def cmd_world_stage(args) -> int:
+    client.active()
+    target_dir = util.project_path(args.game_dir)
+    if os.name == "nt":
+        from ._diag_win32 import Win32
+
+        running = session.find_client(Win32())
+        if running is not None and running.game_dir.resolve() == target_dir.resolve():
+            print(f"error: a client (PID {running.pid}) is running from {target_dir}; close it first", file=sys.stderr)
+            return 1
+    save = game_dir.stage_world(args.world, target_dir)
+    print(f"Staged {save}")
+    print(f"Session options set in {target_dir / 'options.txt'}")
+    print(f"Quick-play world name: {save.name}")
     return 0
 
 
@@ -1573,6 +1591,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="an .mcfunction file to use as the world's scene:build function",
     )
     wp.set_defaults(func=cmd_world_new)
+
+    wp = world_sub.add_parser(
+        "stage",
+        help="put a world fixture into the game directory of a client the tools did not start",
+        description=(
+            "For a client started outside the tools, such as a loader's development client run\n"
+            "from the checkout, whose game directory is the checkout's run folder. Replaces\n"
+            "<game dir>/saves/<world> with the fixture's world, so every staging starts from the\n"
+            "fixture, and sets the options a scripted session needs in options.txt: no pause on\n"
+            "lost focus, no first-run accessibility screen, no tutorial. Other options are left\n"
+            "alone. It starts nothing; launch does all of this for the client it starts."
+        ),
+        formatter_class=HelpFormatter,
+    )
+    wp.add_argument("world", metavar="WORLD", help="name of the world fixture")
+    wp.add_argument("--game-dir", required=True, type=Path, metavar="DIR", help="the client's game directory")
+    wp.set_defaults(func=cmd_world_stage)
 
     wp = world_sub.add_parser(
         "update",

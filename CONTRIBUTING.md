@@ -284,6 +284,33 @@ Mojmap names. The final Fabric JAR is remapped to intermediary names; the final
 Forge JarJar artifact remains Mojmap-named and is checked by
 `verifyPackageJar`. Remove the diagnostic flag and export afterwards.
 
+### Testing In A Development Client
+
+A loader's `runClient` task builds the mod, stages the runtime, and starts the
+development client from the checkout's `run/` folder, with no launcher and no
+account sign-in. Use it to test a change, by hand or from a script or an agent:
+
+```powershell
+tools\rtx.bat world stage <world> --game-dir run
+.\gradlew.bat ":versions:1.21.1:fabric:runClient" "-PmcVersion=1.21.1" "-Ploader=fabric" "-PbenchmarkQuickPlayWorld=<world>"
+```
+
+`world stage` replaces `run/saves/<world>` with the fixture's world and sets
+the options a scripted session needs in `run/options.txt`; without them the
+first-run accessibility screen sits in front of the world and an unfocused
+window opens the pause menu. The Gradle command returns when the game exits,
+so a script runs it in the background, and no other Gradle task may run in the
+checkout meanwhile. `tools\rtx.bat session` and `tools\rtx.bat burst` find
+this client as they do one Prism started; see
+[Driving A Running Client](tools/docs/SESSIONS.md). Only Fabric's task reads
+the quick-play property; on the other loaders, join the world from the menu.
+
+This is a development tool, not a way to play. It runs the Mojmap-named
+development client under a development player name, not the packaged JAR on a
+production loader, so it says nothing about remapping, packaging, the
+installer or a launcher. Check those with `tools\rtx.bat launch` or
+`rtx install`, and keep it out of anything written for players.
+
 ## Tests
 
 ```powershell

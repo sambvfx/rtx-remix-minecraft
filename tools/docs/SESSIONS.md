@@ -13,6 +13,20 @@ starts it in the background and then uses `session wait`. `tools\rtx.bat doctor`
 says beforehand whether a launch would be blocked, for example by a Prism
 profile with no signed-in account.
 
+A client started another way is driven the same. For testing a change, a
+loader's development client needs no launcher or sign-in;
+[Contributing](../../CONTRIBUTING.md#testing-in-a-development-client) has the
+command. `launch` stages the world and writes the options a session needs for
+the client it starts; for any other client, do that first with:
+
+```batch
+tools\rtx.bat world stage <world> --game-dir run
+```
+
+It replaces `<game dir>/saves/<world>` with the fixture's world and sets
+`options.txt` so that the first-run accessibility screen does not sit in front
+of the world and an unfocused window does not open the pause menu.
+
 ## How It Reaches The Game
 
 Keys and chat text are posted to the game window as window messages. The

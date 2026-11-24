@@ -561,6 +561,26 @@ def test_tools_guides_and_launcher_script_never_launch_offline():
         assert "mcUsername" not in text, name
 
 
+# What is written for someone who plays the mod rather than changes it. A loader's runClient task is how a
+# contributor tests a change, and is documented for them; it is never offered as a way to launch the game.
+PLAYER_GUIDES = (
+    "README.md",
+    "docs/PLAYING.md",
+    "docs/IN_GAME_GUIDE.md",
+    "docs/SETTINGS.md",
+    "docs/RESOURCE_PACKS.md",
+    "packaging/INSTALL.md",
+    "packaging/INSTALLER_REFERENCE.md",
+)
+
+
+def test_player_guides_never_name_the_development_client():
+    tracked = dict(public_tracked_files())
+    assert set(PLAYER_GUIDES) <= set(tracked), sorted(set(PLAYER_GUIDES) - set(tracked))
+    for name in PLAYER_GUIDES:
+        assert "runClient" not in tracked[name].read_text(encoding="utf-8"), name
+
+
 def test_cli_help_never_offers_an_offline_launch(isolated_tools_config):
     texts = dict(cli_help_texts())
     assert r"tools\rtx.bat launch" in texts

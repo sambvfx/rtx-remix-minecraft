@@ -106,7 +106,9 @@ and run at most one client per checkout's game directory. The benchmark runner's
 `docs/LAUNCHER.md` Development Clients before working on a shared machine.
 
 `rtx.bat session` drives a client that is already running and must never start
-one: a launch stays with the client launcher above. It finds the client through
+one: a launch stays with the client launcher above. `rtx.bat world stage`
+prepares the game directory of a client started some other way and starts
+nothing either (`game_dir.py`). It finds the client through
 `find_checkout_java_processes` and a visible game window owned by that PID, so
 keep that matcher true to every command line a checkout's client can have. It
 posts window messages rather than moving real input, and it reads a command's

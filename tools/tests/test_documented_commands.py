@@ -20,7 +20,7 @@ SKILL = REPO / ".claude" / "skills" / "verify-in-game"
 DOCUMENTS = [REPO / "tools" / "docs" / "SESSIONS.md", SKILL / "SKILL.md"]
 STEPS_FILES = [SKILL / "example" / "steps.txt"]
 # The commands this guidance owns. Other rtx.bat commands have their own guides and tests.
-OWNED = ("session", "burst", "world new")
+OWNED = ("session", "burst", "world new", "world stage")
 
 _FENCE = re.compile(r"^```(\w*)\s*$")
 _TOOL_LINE = re.compile(r"^tools\\rtx\.bat\s+(.+)$")

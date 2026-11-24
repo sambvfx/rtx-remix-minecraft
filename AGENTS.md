@@ -439,7 +439,9 @@ diluting the sampler's candidate pool.
 - Run entity capture on the render thread. Vanilla shares mutable renderer and
   model instances; gathering entities in parallel races on their part angles.
 - The developer tools launch only through a signed-in Prism; they never pass
-  Prism's `--offline` or launch `runClient` (`test_public_boundary.py`).
+  Prism's `--offline` or launch `runClient`. A loader's `runClient` is for
+  testing a change, started by the contributor or agent who needs it, and no
+  guide written for players names it (`test_public_boundary.py`).
 
 ## Focused Engineering Guides
 
@@ -575,8 +577,11 @@ ahead of it.
 
 `TerrainStateTest` is the entry point for the JVM-side chunk-pipeline tests.
 The suite does not cross the JNI boundary or render, so a rendering change is
-verified by launching with `tools\rtx.bat launch` and looking. An agent can do
-the looking itself: `tools\rtx.bat session` drives the running game, and
+verified by launching the game and looking: `tools\rtx.bat launch` through
+Prism, or for a test a loader's development client, as
+[Contributing](CONTRIBUTING.md#testing-in-a-development-client) describes. An
+agent can do the looking itself: `tools\rtx.bat session` drives the running
+game, and
 `/rtx settle`, `/rtx camera hold`, `/rtx option`, `/rtx setting` and
 `/rtx capture burst` make a scene repeatable and readable. Guidance on choosing
 evidence is in `.claude/skills/verify-in-game/SKILL.md`, and the commands are in

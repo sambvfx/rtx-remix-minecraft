@@ -410,7 +410,8 @@ prerequisite described in [Get A Runtime](#get-a-runtime).
 `versions/1.21.1/fabric/build.gradle` also keeps Fabric's standard `runClient`
 task. It runs from the repository-local `run/` directory, not the Prism
 instance, so the two share no saves, settings, or logs. The developer tools do
-not use it.
+not start it; [Contributing](../CONTRIBUTING.md#testing-in-a-development-client)
+describes testing a change with it.
 
 `rtx install` is an alternative to `tools\rtx.bat launch`, not a step before
 it. Build, then install from the repository root:

@@ -19,7 +19,7 @@ answers the question. Every task needs its own scene and its own evidence.
 | To | Use |
 |---|---|
 | Make a world to build a scene in | `tools\rtx.bat world new <name> [--scene <file>]`: a flat, empty world that allows commands and holds still |
-| Start the game | `tools\rtx.bat launch`, optionally `--world <name> --loader <id>`; it builds, installs and starts through a signed-in Prism, and returns when the game exits, so run it in the background. `tools\rtx.bat doctor` says whether a launch would be blocked |
+| Start the game | To test a change, a loader's development client: `tools\rtx.bat world stage <name> --game-dir run`, then the loader's `runClient` task. It needs no launcher or sign-in; [Contributing](../../../CONTRIBUTING.md#testing-in-a-development-client) has the command. Or `tools\rtx.bat launch`, optionally `--world <name> --loader <id>`, which builds, installs and starts through a signed-in Prism; `tools\rtx.bat doctor` says whether that would be blocked. Either returns when the game exits, so run it in the background |
 | Wait, send commands and keys, screenshot, close | `tools\rtx.bat session ...`, or `session run <steps file>` for many steps in one process |
 | Know the scene has stopped changing | `session settle`, which runs `/rtx settle` and waits for its verdict: terrain in place and the image no longer converging. `--geometry` skips the image |
 | Put the camera somewhere and keep it there | `/rtx camera hold [x y z yaw pitch]`, `/rtx camera release` |
@@ -134,14 +134,16 @@ again.
 
 ```batch
 tools\rtx.bat world new scratch --scene .claude\skills\verify-in-game\example\build.mcfunction
-tools\rtx.bat launch --world scratch
+tools\rtx.bat world stage scratch --game-dir run
+gradlew.bat ":versions:1.21.1:fabric:runClient" "-PmcVersion=1.21.1" "-Ploader=fabric" "-PbenchmarkQuickPlayWorld=scratch"
 tools\rtx.bat session run .claude\skills\verify-in-game\example\steps.txt
 tools\rtx.bat burst compare 1 2
 tools\rtx.bat session close
 ```
 
-`launch` returns when the game exits, so it runs in the background while the
-rest runs. The comparison names the removed block's screen cell in `albedo`,
+The Gradle line returns when the game exits, so it runs in the background while
+the rest runs. `tools\rtx.bat launch --world scratch` in place of the second and
+third lines does the same through Prism. The comparison names the removed block's screen cell in `albedo`,
 `normal` and `linearZ`, and writes one image with before, after and change for
 every channel.
 
@@ -169,6 +171,9 @@ every channel.
   used.
 - **One client per checkout, and no Gradle while it runs.** Close the game
   before building again, or use another worktree.
+- **The development client is not the shipped mod.** It is the place to test
+  rendering and behaviour. Remapping, packaging, the installer and anything a
+  launcher does need `tools\rtx.bat launch` or an installed build.
 - **A burst needs a runtime that has it.** The command says when the staged
   runtime does not. Twelve frames are about 200 MB; `burst list` shows what is
   there and `burst remove` deletes what you are done with.
