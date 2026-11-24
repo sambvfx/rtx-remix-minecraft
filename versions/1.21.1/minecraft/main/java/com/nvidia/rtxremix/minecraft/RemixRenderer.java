@@ -1504,6 +1504,10 @@ public class RemixRenderer {
     /** Composites host graphics passes while the host owns graphics state. */
     public void compositeHostOutput(int colorTexture) {
         compositeColorTexture = colorTexture;
+        if (colorTexture > 0 && sceneSettle.wantsOutputSample()) {
+            sceneSettle.onOutputSample(
+                    graphicsIntegration.sampleOutputBrightness(sceneSettle.outputSampleCells()));
+        }
         graphicsIntegration.compositeOutput(
                 colorTexture, additionalHostPasses);
     }

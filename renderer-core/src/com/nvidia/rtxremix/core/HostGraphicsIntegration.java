@@ -41,6 +41,23 @@ public interface HostGraphicsIntegration extends AutoCloseable {
      */
     void compositeOutput(int colorTexture, Runnable additionalHostPasses);
 
+    /** The most cells {@link #sampleOutputBrightness} writes. */
+    int MAX_OUTPUT_SAMPLE_CELLS = 1024;
+
+    /**
+     * Averages this frame's output down to a coarse grid of brightness cells,
+     * for a caller that watches whether the image is still changing. Valid
+     * between {@link #acquireOutputTexture} and {@link #present}.
+     *
+     * @param cells receives one brightness per cell, 1 being full white; at
+     *              least {@link #MAX_OUTPUT_SAMPLE_CELLS} long
+     * @return the number of cells written, zero when this frame holds no
+     *         output, or -1 when this host cannot sample its output
+     */
+    default int sampleOutputBrightness(float[] cells) {
+        return -1;
+    }
+
     /**
      * Transfers the host framebuffer and presents the pending native frame.
      *

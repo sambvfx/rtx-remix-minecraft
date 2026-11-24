@@ -34,6 +34,8 @@ public final class MinecraftOpenGlGraphicsIntegration
     private RemixAPI api;
     private GlInterop interop;
     private TextureOverlay textureOverlay;
+    /** Created by the first request to sample the output; most sessions never make one. */
+    private OutputImageSampler outputSampler;
     private boolean presentFailureLogged;
 
     @Override
@@ -104,6 +106,19 @@ public final class MinecraftOpenGlGraphicsIntegration
     }
 
     @Override
+    public int sampleOutputBrightness(float[] cells) {
+        GlInterop current = interop;
+        if (current == null) {
+            return 0;
+        }
+        if (outputSampler == null) {
+            outputSampler = new OutputImageSampler();
+        }
+        return outputSampler.sample(
+                current.colorFramebuffer(), current.colorWidth(), current.colorHeight(), cells);
+    }
+
+    @Override
     public boolean present(RemixRendererSession session) {
         boolean failed = false;
         try {
@@ -143,6 +158,10 @@ public final class MinecraftOpenGlGraphicsIntegration
 
     @Override
     public void close() {
+        if (outputSampler != null) {
+            outputSampler.destroy();
+            outputSampler = null;
+        }
         if (textureOverlay != null) {
             textureOverlay.shutdown();
             textureOverlay = null;

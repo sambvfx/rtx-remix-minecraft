@@ -21,8 +21,17 @@ class FakeGame:
     integrated server logs.
     """
 
-    def __init__(self, log: Path, screen_open: bool = False, silent: bool = False, loading_enters: int = 0):
+    def __init__(
+        self,
+        log: Path,
+        screen_open: bool = False,
+        silent: bool = False,
+        loading_enters: int = 0,
+        answer: str | None = None,
+    ):
         self.log = log
+        self.answer = answer
+        self.sent: list[str] = []
         self.screen_open = screen_open
         self.silent = silent
         # The world-loading screen: it swallows this many chat lines, Escape does not close it, and the game keeps
@@ -42,12 +51,13 @@ class FakeGame:
             self.typed += chr(wparam)
         elif message == session.WM_KEYUP and wparam == ENTER:
             sent, self.typed = self.typed, ""
+            self.sent.append(sent)
             if self.loading_enters:
                 self.loading_enters -= 1
                 self.loading = self.loading_enters > 0 or self.loading
                 self._log("[Render thread/INFO] (RemixRenderer) Reloading textures, materials, and terrain")
             elif not self.screen_open and not self.silent:
-                self._log(f"[Render thread/INFO] [System] [CHAT] reply to {sent}")
+                self._log(f"[Render thread/INFO] [System] [CHAT] {self.answer or f'reply to {sent}'}")
         elif message == session.WM_KEYUP and wparam == ESC:
             if self.loading:
                 self.loading = self.loading_enters > 0  # the loading screen ignores Escape, then goes on its own
@@ -110,7 +120,7 @@ def test_the_client_is_a_checkout_java_process_that_owns_a_game_window(tmp_path,
         "java_process_command_lines",
         lambda: [
             (10, f"java.exe org.gradle.launcher.daemon.bootstrap.GradleDaemon {project}\\.gradle\\x"),
-            (20, f"java.exe -cp {project}\\build\\classes Main --gameDir {project}\\run"),
+            (20, f"java.exe -cp {project}\\build\\classes Main --gameDir {project}\\run --quickPlaySingleplayer flat"),
             (30, "java.exe -cp C:\\other\\game Main"),
         ],
     )
@@ -124,7 +134,7 @@ def test_the_client_is_a_checkout_java_process_that_owns_a_game_window(tmp_path,
 
     found = session.find_client(native)
 
-    assert found == session.Client(20, 3, "Minecraft* 1.21.1 - Singleplayer", project / "run")
+    assert found == session.Client(20, 3, "Minecraft* 1.21.1 - Singleplayer", project / "run", "flat")
     native.visible_windows.return_value = [WindowInfo(1, 30, "Minecraft 1.21.1")]
     assert session.find_client(native) is None
     with pytest.raises(session.SessionError, match="No running Minecraft client"):
@@ -214,6 +224,86 @@ def test_a_reply_is_a_chat_line_or_the_record_of_an_operator_command():
     assert not session.LANDED.search("[00:00:01] [Server thread/INFO] (Minecraft) Steve joined the game")
 
 
+def test_the_answer_is_picked_out_of_everything_the_game_logged():
+    lines = [
+        "[00:00:01] [Render thread/INFO] (PerformanceTimer) === Performance Report ===",
+        "  Frame: 8.1 ms",
+        "[00:00:01] [Render thread/INFO] (Minecraft) [System] [CHAT] Camera: idle",
+        "  held at 8.5 64.0 2.5",
+        "[00:00:01] [Render thread/INFO] (ChunkManager) ChunkManager cleared",
+        "[00:00:02] [Server thread/INFO] (Minecraft) [Steve: Changed the block at 8, 64, 6]",
+        "[00:00:02] [Render thread/ERROR] (RemixRenderer) Could not set the option",
+        "java.lang.IllegalStateException: no renderer",
+        "[00:00:03] [Render thread/INFO] (PerformanceTimer) Terrain: 1.0 ms",
+    ]
+
+    assert session.replies(lines) == [
+        "Camera: idle",
+        "  held at 8.5 64.0 2.5",
+        "[Steve: Changed the block at 8, 64, 6]",
+        "[00:00:02] [Render thread/ERROR] (RemixRenderer) Could not set the option",
+        "java.lang.IllegalStateException: no renderer",
+    ]
+
+
+def test_the_settle_step_passes_its_timeout_to_the_game_and_reports_the_verdict(client):
+    game = FakeGame(client.log, answer="Scene settled: 60 quiet frames after 180 frames; image steady")
+
+    settled, lines = session.settle(game.native, client, quiet_frames=60, timeout=30)
+
+    assert settled
+    assert lines == ["Scene settled: 60 quiet frames after 180 frames; image steady"]
+    assert game.sent == ["/rtx settle 60 30"]
+
+    session.settle(game.native, client, geometry=True)
+
+    assert game.sent[-1] == "/rtx settle geometry 60 60"
+
+
+def test_a_scene_that_did_not_settle_fails_the_settle_step(client):
+    game = FakeGame(client.log, answer="Scene NOT settled after 30.0 s; image still changing")
+
+    settled, lines = session.settle(game.native, client, timeout=30)
+
+    assert not settled
+    assert lines == ["Scene NOT settled after 30.0 s; image still changing"]
+
+
+def test_the_burst_step_waits_for_the_files_and_names_the_folder_the_game_chose(client):
+    game = FakeGame(client.log, answer="Burst capture 1764000000: 8 frames to Screenshots/burst_1764000000")
+    waited = []
+
+    folder, lines = session.capture_burst(
+        game.native, client, wait_complete=lambda burst, timeout, frames: waited.append((burst, timeout, frames))
+    )
+
+    assert folder == client.game_dir / "Screenshots" / "burst_1764000000"
+    assert waited == [(folder, 120.0, 8)]
+    assert game.sent == ["/rtx capture burst"]
+    assert lines == ["Burst capture 1764000000: 8 frames to Screenshots/burst_1764000000"]
+
+
+def test_the_burst_step_sends_the_count_and_the_id_it_is_given(client):
+    game = FakeGame(client.log, answer="Burst capture 5: 12 frames to Screenshots/burst_5")
+
+    session.capture_burst(game.native, client, frames=12, burst_id=5, wait_complete=lambda *args: None)
+    session.capture_burst(game.native, client, burst_id=5, wait_complete=lambda *args: None)
+
+    assert game.sent == ["/rtx capture burst 12 5", "/rtx capture burst 8 5"]
+
+
+def test_a_burst_the_game_refuses_is_not_waited_for(client):
+    game = FakeGame(client.log, answer="Burst capture did NOT start: id 5 was the last burst; use a new id")
+    waited = []
+
+    folder, lines = session.capture_burst(
+        game.native, client, burst_id=5, wait_complete=lambda burst, timeout, frames: waited.append(burst)
+    )
+
+    assert folder is None and not waited
+    assert lines == ["Burst capture did NOT start: id 5 was the last burst; use a new id"]
+
+
 def test_waiting_for_the_join_also_waits_out_the_loading_screen(client, monkeypatch):
     game = FakeGame(client.log, loading_enters=2)
     monkeypatch.setattr(session, "find_client", lambda native, game_dir: client)
@@ -262,6 +352,7 @@ def test_status_reports_join_and_window_state(client):
     assert report["joined"] is True
     assert report["foreground"] is False
     assert report["gameDir"] == str(client.game_dir)
+    assert report["world"] is None
 
 
 def test_a_step_line_splits_like_a_shell_but_keeps_backslashes():
@@ -334,7 +425,8 @@ def test_run_executes_the_steps_in_one_process_and_reports_each(batch, tmp_path,
 
     out = capsys.readouterr().out
     assert '> command "/rtx camera hold" --expect "reply to /rtx camera hold"' in out
-    assert "[CHAT] reply to /rtx camera hold" in out
+    assert "\nreply to /rtx camera hold\n" in out
+    assert "[CHAT]" not in out
     assert "> key F3+S" in out
     assert "3 steps, 0 failed" in out
     assert [key for message, key, _ in game.messages if message == session.WM_KEYUP][-2:] == [ord("S"), 0x72]
@@ -368,3 +460,72 @@ def test_run_rejects_a_line_that_is_not_a_step_before_touching_the_game(batch, t
     assert cli.main(["session", "run", str(steps)]) == 2
     assert "line 1 is not a session step" in capsys.readouterr().err
     assert game.messages == []
+
+
+def test_a_screenshot_clears_chat_first_unless_told_to_keep_it(client):
+    game = FakeGame(client.log)
+    f2, f3, d = 0x71, 0x72, ord("D")
+    shots = iter(["first.png", "second.png"])
+
+    def post(hwnd: int, message: int, key: int, lparam: int) -> None:
+        game.messages.append((message, key, lparam))
+        if message == session.WM_KEYUP and key == f2:
+            client.screenshots.mkdir(exist_ok=True)
+            (client.screenshots / next(shots)).write_bytes(b"png")
+
+    game.native.post_message.side_effect = post
+
+    assert session.screenshot(game.native, client).name == "first.png"
+    assert _keys_up(game) == [d, f3, f2]
+
+    game.messages.clear()
+    assert session.screenshot(game.native, client, clear_chat=False).name == "second.png"
+    assert _keys_up(game) == [f2]
+
+
+def test_the_settle_and_burst_steps_run_from_a_steps_file(batch, client, monkeypatch, capsys):
+    from rtx_tools import burst
+
+    cli, game = batch
+    waited = []
+    monkeypatch.setattr(burst, "wait_complete", lambda folder, timeout, frames: waited.append((folder.name, frames)))
+
+    game.answer = "Scene settled: 60 quiet frames after 800 frames; image steady"
+    assert cli.main(["session", "settle", "--geometry", "--timeout", "5"]) == 0
+    assert game.sent == ["/rtx settle geometry 60 5"]
+    assert "image steady" in capsys.readouterr().out
+
+    game.answer = "Scene NOT settled after 5.0 s; image still darkening as a whole, by 0.0012 a second"
+    assert cli.main(["session", "settle", "--timeout", "5"]) == 1
+    captured = capsys.readouterr()
+    assert "image still darkening" in captured.out
+    assert "did not settle" in captured.err
+
+    game.answer = "Burst capture 9: 4 frames to Screenshots/burst_9"
+    assert cli.main(["session", "burst", "4", "--id", "9"]) == 0
+    assert waited == [("burst_9", 4)]
+    assert capsys.readouterr().out.rstrip().endswith(str(client.game_dir / "Screenshots" / "burst_9"))
+
+    game.answer = "Burst capture did NOT start: this Remix runtime has no burst capture (GENERAL_FAILURE)"
+    assert cli.main(["session", "burst"]) == 1
+    captured = capsys.readouterr()
+    assert "has no burst capture" in captured.out
+    assert "did not start a burst" in captured.err
+
+
+def test_a_command_a_shell_turned_into_a_path_is_refused_before_it_is_typed(batch, capsys):
+    cli, game = batch
+
+    assert cli.main(["session", "command", "C:/Program Files/Git/rtx option rtx.enablePSTR"]) == 2
+
+    assert "the shell rewrote the command" in capsys.readouterr().err
+    assert game.messages == []
+
+
+def test_match_only_prints_the_one_line_asked_for_out_of_a_long_reply(batch, capsys):
+    cli, game = batch
+    game.answer = "RTX Status\n  Light Reach: 128 blocks\n  Active Lights: 3"
+
+    assert cli.main(["session", "command", "/rtx status", "--expect", "Active Lights", "--match-only"]) == 0
+
+    assert capsys.readouterr().out == "  Active Lights: 3\n"

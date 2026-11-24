@@ -139,3 +139,21 @@ def test_the_command_prints_where_the_scene_goes_and_how_to_launch(worlds, capsy
     assert "build.mcfunction" in out
     assert "rtx.bat launch --world scratch" in out
     assert (worlds / "scratch" / "world" / "level.dat").is_file()
+
+
+def test_a_scene_file_becomes_the_new_world_s_build_function(worlds, tmp_path, capsys):
+    scene = tmp_path / "wall.mcfunction"
+    scene.write_text("fill 0 64 10 16 69 10 minecraft:stone_bricks\n", encoding="utf-8")
+
+    assert cli.main(["world", "new", "scratch", "--scene", str(scene)]) == 0
+
+    built = worlds / "scratch" / "world" / "datapacks" / "scene" / "data" / "scene" / "function" / "build.mcfunction"
+    assert built.read_text(encoding="utf-8") == scene.read_text(encoding="utf-8")
+    assert str(scene) in capsys.readouterr().out
+
+
+def test_a_missing_scene_file_stops_before_anything_is_written(worlds, tmp_path, capsys):
+    assert cli.main(["world", "new", "scratch", "--scene", str(tmp_path / "nowhere.mcfunction")]) == 2
+
+    assert "no scene function" in capsys.readouterr().err
+    assert not (worlds / "scratch").exists()

@@ -36,6 +36,15 @@ PAUSED = re.compile(r"Saving and pausing game")
 LANDED = re.compile(r"\[CHAT\]|\[[^\[\]:]+: [^\[\]]*\]\s*$", re.MULTILINE)
 # A command that always answers in chat and changes nothing.
 READY_PROBE = "/rtx camera"
+# How a log line starts: the time, then the thread and the level.
+# The mod's replies to /rtx settle and /rtx capture burst.
+SETTLE_REPLY = re.compile(r"Scene (NOT )?settled")
+BURST_STARTED = re.compile(r"Burst capture (\d+): (\d+) frames")
+_BURST_REPLY = re.compile(BURST_STARTED.pattern + "|Burst capture did NOT start")
+DEFAULT_BURST_FRAMES = 8  # what the game captures when no count is given
+_LOG_PREFIX = re.compile(r"^\[\d\d:\d\d:\d\d\] \[[^\]]*/([A-Z]+)\]")
+_CHAT = "[CHAT] "
+_OPERATOR_RECORD = re.compile(r"\[[^\[\]:]+: [^\[\]]*\]\s*$")
 
 WM_CLOSE = 0x0010
 WM_KEYDOWN = 0x0100
@@ -59,6 +68,7 @@ _NAMED_KEYS = {
     "SLASH": 0xBF,
 }
 _GAME_DIR_ARGUMENT = re.compile(r'--gameDir[= ]+(?:"([^"]+)"|(\S+))')
+_WORLD_ARGUMENT = re.compile(r'--quickPlaySingleplayer[= ]+(?:"([^"]+)"|(\S+))')
 
 
 class SessionError(RuntimeError):
@@ -71,6 +81,8 @@ class Client:
     hwnd: int
     title: str
     game_dir: Path
+    # The save the game was started straight into, when it was; a world opened from the menu is not known.
+    world: str | None = None
 
     @property
     def log(self) -> Path:
@@ -120,7 +132,8 @@ def find_client(native: Win32, game_dir: Path | None = None) -> Client | None:
     for window in native.visible_windows():
         if window.pid in owned and native.window_class(window.hwnd) == GLFW_WINDOW_CLASS:
             resolved = game_dir or game_dir_from_command_line(owned[window.pid], util.PROJECT_DIR, util.RUN_DIR)
-            return Client(window.pid, window.hwnd, window.title, resolved)
+            world = _WORLD_ARGUMENT.search(owned[window.pid])
+            return Client(window.pid, window.hwnd, window.title, resolved, world and (world.group(1) or world.group(2)))
     return None
 
 
@@ -172,6 +185,35 @@ def split_step(line: str) -> list[str]:
     lexer.escape = ""
     lexer.commenters = ""
     return list(lexer)
+
+
+def replies(lines: list[str]) -> list[str]:
+    """What a command answered, out of everything the game logged after it.
+
+    The game logs on its own all the time, and a performance report alone is ninety lines, so the answer to a
+    command is easy to lose. Kept are chat lines, as the text that appeared in chat; the server's records of
+    operator commands; and warnings and errors, whole, since a command that failed often says so only there.
+    A line with no log prefix continues the one before it, as the rest of a multi-line reply or a stack trace.
+    """
+    kept: list[str] = []
+    keeping = False
+    for line in lines:
+        prefix = _LOG_PREFIX.match(line)
+        chat = line.find(_CHAT)
+        if chat >= 0:
+            kept.append(line[chat + len(_CHAT) :])
+            keeping = True
+        elif prefix is None:
+            if keeping:
+                kept.append(line)
+        elif record := _OPERATOR_RECORD.search(line):
+            kept.append(record.group(0).strip())
+            keeping = True
+        else:
+            keeping = prefix.group(1) in ("WARN", "ERROR", "FATAL")
+            if keeping:
+                kept.append(line)
+    return kept
 
 
 def read_log(client: Client, start: int = 0) -> str:
@@ -316,18 +358,69 @@ def send_command(
             press(native, client, [parse_key("ESC")])
             time.sleep(0.5)
             break
-    lines = [line.strip() for line in read_log(client, start).splitlines() if line.strip()]
+    lines = [line.rstrip() for line in read_log(client, start).splitlines() if line.strip()]
     if expect is None:
         matched = lines[-1] if lines else None
     return CommandResult(matched, lines)
 
 
-def screenshot(native: Win32, client: Client, timeout: float = 20.0) -> Path:
+def settle(
+    native: Win32, client: Client, quiet_frames: int = 60, timeout: int = 60, geometry: bool = False
+) -> tuple[bool, list[str]]:
+    """Runs `/rtx settle` and waits for its verdict: whether the scene settled, and what the game answered.
+
+    The game's own wait ends after `timeout` seconds, so this one allows a little longer and never retypes.
+    `geometry` waits for the terrain alone, not for the image to stop changing.
+    """
+    command = f"/rtx settle {'geometry ' if geometry else ''}{quiet_frames} {timeout}"
+    result = send_command(native, client, command, SETTLE_REPLY, timeout=timeout + 15.0, tries=1)
+    return result.ok and "NOT settled" not in (result.matched or ""), replies(result.lines)
+
+
+def capture_burst(
+    native: Win32,
+    client: Client,
+    frames: int | None = None,
+    burst_id: int | None = None,
+    timeout: float = 120.0,
+    wait_complete: Callable[[Path, float, int], None] | None = None,
+) -> tuple[Path | None, list[str]]:
+    """Starts a burst capture and waits until its files are written: the burst's folder, and what the game said.
+
+    The game answers when the burst starts and the runtime writes the images afterwards, so a burst read straight
+    after the reply is incomplete. Without an id the game takes one from the clock; the reply names it either way.
+    The folder is None when the game refused, for example an id it used last or a runtime without bursts.
+    """
+    words = ["/rtx capture burst"]
+    if frames is not None or burst_id is not None:
+        words.append(str(DEFAULT_BURST_FRAMES if frames is None else frames))
+    if burst_id is not None:
+        words.append(str(burst_id))
+    result = send_command(native, client, " ".join(words), _BURST_REPLY, timeout=15.0)
+    started = BURST_STARTED.search(result.matched or "")
+    if started is None:
+        return None, replies(result.lines)
+    folder = client.game_dir / "Screenshots" / f"burst_{started.group(1)}"
+    if wait_complete is None:
+        from . import burst
+
+        wait_complete = burst.wait_complete
+    wait_complete(folder, timeout, int(started.group(2)))
+    return folder, replies(result.lines)
+
+
+def screenshot(native: Win32, client: Client, timeout: float = 20.0, clear_chat: bool = True) -> Path:
     """Presses F2 and returns the PNG Minecraft wrote.
 
     F2 saves Minecraft's own framebuffer. That is the path-traced image with the HUD, but not necessarily what
     the window presents: frame generation and the loading screen are composed later.
+
+    Every command's reply stays in chat for ten seconds and would be in the picture, so chat is cleared first
+    with F3+D, and the game is given a few frames to draw without it: F2 saves the frame already rendered.
     """
+    if clear_chat:
+        press(native, client, parse_chord("F3+D"))
+        time.sleep(0.4)
     before = set(client.screenshots.glob("*.png")) if client.screenshots.exists() else set()
     press(native, client, [parse_key("F2")])
     deadline = time.monotonic() + timeout
@@ -362,6 +455,7 @@ def status(native: Win32, client: Client) -> dict:
         "window": client.hwnd,
         "title": client.title,
         "gameDir": str(client.game_dir),
+        "world": client.world,
         "log": str(client.log),
         "joined": bool(JOINED.search(read_log(client))),
         "foreground": native.is_foreground(client.hwnd),

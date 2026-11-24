@@ -110,8 +110,12 @@ one: a launch stays with the client launcher above. It finds the client through
 `find_checkout_java_processes` and a visible game window owned by that PID, so
 keep that matcher true to every command line a checkout's client can have. It
 posts window messages rather than moving real input, and it reads a command's
-reply from `latest.log` rather than assuming the input landed. `rtx.bat burst
-analyze` and `burst compare` only read the folders they are given. Keep the
+reply from `latest.log` rather than assuming the input landed. What it prints
+is the answer, not the log: chat lines, operator-command records, warnings and
+errors. Its `settle` and `burst` steps match the mod's reply texts
+(`SETTLE_REPLY`, `BURST_STARTED`), so change those with the commands. `rtx.bat
+burst analyze` and `burst compare` only read the folders they are given, and
+`burst remove` deletes nothing but a folder named `burst_<id>`. Keep the
 channel decoders in `src/rtx_tools/burst.py` matched to what the runtime
 writes. A comparison never subtracts two captures directly: it counts a pixel
 only above the noise measured at that pixel, because two launches of one

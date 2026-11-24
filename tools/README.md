@@ -111,8 +111,10 @@ tools\rtx.bat run --world MyWorld --camera benchmark --resource-pack none
 tools\rtx.bat open
 tools\rtx.bat session status
 tools\rtx.bat session run steps.txt
-tools\rtx.bat burst analyze <burst-folder>
+tools\rtx.bat session burst 12
+tools\rtx.bat burst analyze <burst>
 tools\rtx.bat burst compare <before> <after>
+tools\rtx.bat burst list
 tools\rtx.bat check
 ```
 
@@ -139,15 +141,17 @@ the second benchmarks a save you imported and recorded a camera for.
   Use the uv-locked gate, not globally installed Ruff or ty;
   `--no-types` deliberately skips type checks.
 - `rtx.bat world new <name>` writes a flat, empty world that allows commands,
-  without the game, for building a test scene in.
+  without the game, for building a test scene in; `--scene <file>` gives it a
+  scene function.
 - `rtx.bat session` drives the checkout's running client: it waits for the
-  join, types chat commands and reads their replies from the log, presses
-  keys, takes screenshots, and closes the game, one step per call or a file of
-  steps with `session run`. It never launches the game. `rtx.bat burst analyze`
-  turns a `/rtx capture burst` folder into previews, per-pixel variation
-  images, and numbers, and `rtx.bat burst compare` reports what changed between
-  two bursts above the noise between runs. See
-  [Driving A Running Client](docs/SESSIONS.md).
+  join, types chat commands and prints what the game answered, waits for the
+  scene and the image to settle, captures bursts, presses keys, takes
+  screenshots, and closes the game, one step per call or a file of steps with
+  `session run`. It never launches the game. `rtx.bat burst analyze` turns a
+  `/rtx capture burst` folder into previews, per-pixel variation images, and
+  numbers, `rtx.bat burst compare` reports what changed between two bursts
+  above the noise between runs, and `burst list` and `burst remove` manage the
+  space they take. See [Driving A Running Client](docs/SESSIONS.md).
 - `rtx.bat diag hang --pid N` captures `jstack.txt` and a full `native.dmp`
   under `hang-dumps/<yyyyMMdd_HHmmss>/` in the game directory without killing
   the process. The dump holds the game's memory, including your signed-in

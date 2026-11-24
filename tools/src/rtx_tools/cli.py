@@ -509,10 +509,19 @@ def cmd_world_import(args) -> int:
 
 def cmd_world_new(args) -> int:
     client.active()
+    source = util.project_path(args.scene) if args.scene else None
+    if source is not None and not source.is_file():
+        print(f"error: no scene function at {source}", file=sys.stderr)
+        return 2
     target = scratch_world.create(args.name, replace=args.replace)
     scene = target / runner.WORLD_DIR_NAME / "datapacks" / scratch_world.SCENE_PACK
+    function = scene / "data" / scratch_world.SCENE_PACK / "function" / "build.mcfunction"
     print(f"New flat world: {target}")
-    print(f"Build the scene in: {scene / 'data' / scratch_world.SCENE_PACK / 'function' / 'build.mcfunction'}")
+    if source is not None:
+        shutil.copyfile(source, function)
+        print(f"Its scene:build is a copy of: {source}")
+    else:
+        print(f"Build the scene in: {function}")
     print(f"Launch it with: tools\\rtx.bat launch --world {target.name}")
     return 0
 
@@ -610,6 +619,11 @@ def _burst_folder(value: Path) -> Path:
     text = str(value)
     if direct.exists() or not re.fullmatch(r"(burst_)?\d+", text):
         return direct
+    return _burst_screenshots() / (text if text.startswith("burst_") else f"burst_{text}")
+
+
+def _burst_screenshots() -> Path:
+    """Where the game writes bursts: Screenshots in the running client's game directory, else the launcher's."""
     client.active()
     game_dir = util.RUN_DIR
     if os.name == "nt":
@@ -618,14 +632,39 @@ def _burst_folder(value: Path) -> Path:
         running = session.find_client(Win32())
         if running is not None:
             game_dir = running.game_dir
-    return game_dir / "Screenshots" / (text if text.startswith("burst_") else f"burst_{text}")
+    return game_dir / "Screenshots"
+
+
+def cmd_burst_list(args) -> int:
+    bursts = burst.list_bursts(_burst_screenshots())
+    if args.json:
+        print(json.dumps(bursts, indent=2))
+    else:
+        print(burst.format_bursts(bursts))
+    return 0
+
+
+def cmd_burst_remove(args) -> int:
+    if args.all == bool(args.bursts):
+        print("error: name the bursts to remove, or give --all", file=sys.stderr)
+        return 2
+    if args.all:
+        folders = [Path(entry["folder"]) for entry in burst.list_bursts(_burst_screenshots())]
+    else:
+        folders = [_burst_folder(value) for value in args.bursts]
+    freed = 0.0
+    for folder in folders:
+        freed += burst.remove(folder)
+        print(f"removed {folder}")
+    print(f"{len(folders)} bursts removed, {freed:.1f} MB freed")
+    return 0
 
 
 def cmd_burst_analyze(args) -> int:
     folder = _burst_folder(args.burst)
     if args.wait > 0:
         burst.wait_complete(folder, args.wait, args.frames)
-    summary = burst.analyze(folder)
+    summary = burst.analyze(folder, args.region)
     if args.json:
         print(json.dumps(summary, indent=2))
     else:
@@ -640,7 +679,7 @@ def cmd_burst_compare(args) -> int:
     out = util.project_path(args.out) if args.out else None
     if args.wait > 0:
         burst.wait_complete(after, args.wait)
-    summary = burst.compare(before, after, floor, out)
+    summary = burst.compare(before, after, floor, out, args.region)
     if args.json:
         print(json.dumps(summary, indent=2))
     else:
@@ -664,6 +703,14 @@ def _session_step(args, native, driver: session.Driver) -> int:
             print(json.dumps(session.status(native, found), indent=2))
             return 0
         if args.session_command == "command":
+            if re.match(r"[A-Za-z]:[\\/]", args.text):
+                # Git Bash turns an argument that starts with a slash into a Windows path before the tool sees it.
+                print(
+                    f"error: '{args.text}' starts with a drive path, not a slash: the shell rewrote the command. "
+                    "In Git Bash set MSYS_NO_PATHCONV=1, or use a steps file, PowerShell or cmd.",
+                    file=sys.stderr,
+                )
+                return 2
             expect = re.compile(args.expect) if args.expect else None
             result = session.send_command(
                 native,
@@ -674,18 +721,46 @@ def _session_step(args, native, driver: session.Driver) -> int:
                 settle=args.settle,
                 tries=1 if args.no_retry else 2,
             )
-            for line in result.lines:
+            shown = result.lines if args.all else session.replies(result.lines)
+            if args.match_only and expect is not None:
+                shown = [line for line in shown if expect.search(line)]
+            if result.matched is not None and expect is not None and not args.all:
+                # The awaited line is the answer even when it is not a chat line.
+                answer = session.replies([result.matched]) or [result.matched]
+                if not any(line.strip() and line.strip() in result.matched for line in shown):
+                    shown.append(answer[0])
+            for line in shown:
                 print(line)
             if expect is not None and not result.ok:
                 print(f"error: no log line matched {args.expect!r} within {args.timeout:.0f} s", file=sys.stderr)
                 return 1
+            return 0
+        if args.session_command == "settle":
+            settled, lines = session.settle(native, found, args.quiet_frames, args.timeout, args.geometry)
+            for line in lines:
+                print(line)
+            if not settled:
+                print("error: the scene did not settle", file=sys.stderr)
+            return 0 if settled else 1
+        if args.session_command == "burst":
+            try:
+                folder, lines = session.capture_burst(native, found, args.frames, args.id, args.timeout)
+            except SystemExit as incomplete:
+                print(f"error: {incomplete}", file=sys.stderr)
+                return 1
+            for line in lines:
+                print(line)
+            if folder is None:
+                print("error: the game did not start a burst", file=sys.stderr)
+                return 1
+            print(folder)
             return 0
         if args.session_command == "key":
             for chord in args.keys:
                 session.press(native, found, session.parse_chord(chord))
             return 0
         if args.session_command == "screenshot":
-            print(session.screenshot(native, found, args.timeout))
+            print(session.screenshot(native, found, args.timeout, clear_chat=not args.keep_chat))
             return 0
         if args.session_command == "close":
             if not session.close(native, found, args.timeout):
@@ -782,6 +857,21 @@ def add_loader_argument(parser: argparse.ArgumentParser, help_text: str, *, defa
     )
 
 
+def _add_region_argument(parser: argparse.ArgumentParser) -> None:
+    def region(text: str) -> burst.Region:
+        try:
+            return burst.parse_region(text)
+        except ValueError as error:
+            raise argparse.ArgumentTypeError(str(error)) from error
+
+    parser.add_argument(
+        "--region",
+        type=region,
+        metavar="L,T,R,B",
+        help="report the numbers for this part of each channel: left,top,right,bottom as fractions of the image",
+    )
+
+
 def _add_session_steps(session_sub, *, batch: bool) -> None:
     """The session steps, shared by the command line and by the lines of a `session run` file."""
     q = session_sub.add_parser("status", help="print the running client's PID, window, game directory and state")
@@ -793,8 +883,9 @@ def _add_session_steps(session_sub, *, batch: bool) -> None:
         "command",
         help="type a chat command and print what the game logged after it",
         description=(
-            "Prints the log lines that follow the command. With --expect, waits for a line that\n"
-            "matches and fails if none arrives, retrying once past an open screen."
+            "Prints what the game answered: the chat lines, operator-command records, warnings and\n"
+            "errors logged after the command. With --expect, waits for a log line that matches and\n"
+            "fails if none arrives, retrying once past an open screen."
         ),
         formatter_class=HelpFormatter,
     )
@@ -807,12 +898,38 @@ def _add_session_steps(session_sub, *, batch: bool) -> None:
         action="store_true",
         help="never press Escape and retype when the command logs nothing",
     )
+    q.add_argument("--all", action="store_true", help="print every log line that followed, not only the answer")
+    q.add_argument(
+        "--match-only",
+        action="store_true",
+        help="print only the lines --expect matches, for one value out of a long reply",
+    )
+    q.set_defaults(func=cmd_session)
+    q = session_sub.add_parser(
+        "settle",
+        help="run /rtx settle and wait for its verdict; fails when the scene did not settle",
+    )
+    q.add_argument("--geometry", action="store_true", help="wait for the terrain only, not for a still image")
+    q.add_argument("--quiet-frames", type=int, default=60, metavar="N", help="quiet frames in a row to wait for")
+    q.add_argument("--timeout", type=int, default=60, metavar="SECONDS", help="how long the game waits for them")
+    q.set_defaults(func=cmd_session)
+    q = session_sub.add_parser(
+        "burst",
+        help="run /rtx capture burst, wait until its files are written, and print its folder",
+    )
+    q.add_argument("frames", nargs="?", type=int, metavar="FRAMES", help="frames to capture (default: the game's, 8)")
+    q.add_argument("--id", type=int, metavar="ID", help="the burst's id (default: the game takes one from the clock)")
+    q.add_argument("--timeout", type=float, default=120, metavar="SECONDS", help="how long to wait for the files")
     q.set_defaults(func=cmd_session)
     q = session_sub.add_parser("key", help="press keys, for example F2, ESC, or F3+T for a held combination")
     q.add_argument("keys", nargs="+", metavar="KEY", help="a key name, or names joined by + to hold all but the last")
     q.set_defaults(func=cmd_session)
-    q = session_sub.add_parser("screenshot", help="press F2 and print the path of the PNG the game wrote")
+    q = session_sub.add_parser(
+        "screenshot",
+        help="clear chat, press F2 and print the path of the PNG the game wrote",
+    )
     q.add_argument("--timeout", type=float, default=20, metavar="SECONDS", help="give up after this long")
+    q.add_argument("--keep-chat", action="store_true", help="leave chat as it is, replies included")
     q.set_defaults(func=cmd_session)
     q = session_sub.add_parser("close", help="close the game window and wait for the client to exit")
     q.add_argument("--timeout", type=float, default=120, metavar="SECONDS", help="give up after this long")
@@ -1111,6 +1228,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="a Screenshots/burst_<id> folder, or just the id to look in the game directory's Screenshots",
     )
     q.add_argument("--json", action="store_true", help="print the summary as JSON")
+    _add_region_argument(q)
     q.add_argument(
         "--wait",
         type=float,
@@ -1149,7 +1267,15 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--out", type=Path, metavar="FOLDER", help="where to write (default: AFTER/compare_<BEFORE name>)")
     q.add_argument("--wait", type=float, default=0, metavar="SECONDS", help="first wait for AFTER to finish writing")
     q.add_argument("--json", action="store_true", help="print the comparison as JSON")
+    _add_region_argument(q)
     q.set_defaults(func=cmd_burst_compare)
+    q = burst_sub.add_parser("list", help="list the bursts in the game directory with their ids, frames and sizes")
+    q.add_argument("--json", action="store_true", help="print the list as JSON")
+    q.set_defaults(func=cmd_burst_list)
+    q = burst_sub.add_parser("remove", help="delete bursts: twelve frames at 1280 by 720 are about 200 MB")
+    q.add_argument("bursts", nargs="*", type=Path, metavar="BURST", help="a burst folder or id")
+    q.add_argument("--all", action="store_true", help="every burst in the game directory")
+    q.set_defaults(func=cmd_burst_remove)
 
     p = sub.add_parser(
         "session",
@@ -1440,6 +1566,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     wp.add_argument("name", metavar="WORLD", help="name of the new world fixture")
     wp.add_argument("--replace", action="store_true", help="write over an existing world/ directory")
+    wp.add_argument(
+        "--scene",
+        type=Path,
+        metavar="FILE",
+        help="an .mcfunction file to use as the world's scene:build function",
+    )
     wp.set_defaults(func=cmd_world_new)
 
     wp = world_sub.add_parser(

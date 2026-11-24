@@ -194,6 +194,19 @@ public final class GlInterop {
         return colorImage.texture;
     }
 
+    /** A framebuffer over the color image, or zero when there is no image. */
+    public int colorFramebuffer() {
+        return colorImage.available() ? colorImage.framebuffer() : 0;
+    }
+
+    public int colorWidth() {
+        return colorImage.width;
+    }
+
+    public int colorHeight() {
+        return colorImage.height;
+    }
+
     public int getDepthTexture() {
         return depthImage.texture;
     }

@@ -190,7 +190,10 @@ frame policy from host-window and graphics-backend operations. The current
 Minecraft provider owns Windows/GLFW/OpenGL capability checks, framebuffer
 transfer, output acquisition, and presentation. Do not move those assumptions
 into `renderer-core/`; another host backend must replace the provider without
-forking renderer policy.
+forking renderer policy. On request the provider also averages the Remix output
+down to a coarse brightness grid, which `/rtx settle` reads to tell when the
+image has stopped changing (`OutputImageSampler`, `SteadyImageWatch`); a host
+that cannot sample its output leaves the image out of that wait.
 
 **Overlay input.** `RemixInputGate` owns the Minecraft-side capture session for
 the Remix overlays; `KeyboardMixin` and `MouseMixin` route GLFW input through

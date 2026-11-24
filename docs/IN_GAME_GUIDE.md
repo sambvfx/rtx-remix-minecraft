@@ -120,7 +120,7 @@ format and the two playback clocks, is [Camera Paths](CAMERA_PATHS.md).
 | `/rtx camera time midnight` | Set the time of day to midnight |
 | `/rtx camera time <ticks>` | Set an exact time from `0` to `23999` |
 | `/rtx camera hold` | Keep the camera where it is now, against gravity, knockback and the mouse, until released |
-| `/rtx camera hold <x> <y> <z> <yaw> <pitch>` | Move to that pose and keep the camera there |
+| `/rtx camera hold <x> <y> <z> <yaw> <pitch>` | Move to that pose and keep the camera there. Releasing it leaves you at that pose |
 | `/rtx camera release` | Stop holding the camera |
 
 Recordings are stored per world, so a path recorded in one save does not appear
@@ -150,8 +150,9 @@ can later stand at each one and take the picture again.
 | `/rtx benchmark` | Run a fixed camera path and write a frame-time report |
 | `/rtx benchmark status` | Show how far a running benchmark has got |
 | `/rtx benchmark stop` | Abort a running benchmark |
-| `/rtx settle` | Reply once the scene has stopped changing: terrain idle and no long frames for 60 frames in a row, or say what was still busy after 60 seconds |
+| `/rtx settle` | Reply once the scene has stopped changing: terrain idle, no long frames and a still image for 60 frames in a row, or say what was still busy after 60 seconds |
 | `/rtx settle <quietFrames> <timeoutSeconds>` | The same, with your own frame count and time limit |
+| `/rtx settle geometry` | The same without waiting for the image, in half a second where the full wait takes seven or more. It takes the same two numbers |
 | `/rtx setting` | List the mod's settings by id, with each value, default and range |
 | `/rtx setting <id>` | Show one setting |
 | `/rtx setting <id> <value>` | Change one setting for this session without saving it. `default`, `min` and `max` work as values |
@@ -170,7 +171,11 @@ The rest of the table is for checking the renderer rather than playing.
 `/rtx setting framerate.unfocused max` lifts the frame-rate cap on a window that
 is not focused. `/rtx option` reaches every option of the RTX Remix runtime, so
 `/rtx option rtx.debugView.debugViewIdx 277` shows a debug view and `0` turns it
-off again. A burst is written to `Screenshots\burst_<id>\` in the game folder
+off again. A path-traced image keeps changing after its geometry is in place,
+for most of a minute after the time of day changes, so `/rtx settle` also waits
+for the picture to stop moving. Its reply ends with `image steady`, or with
+`image level, not still` where clouds, water or fire keep part of it moving by
+an amount that has stopped shrinking. A burst is written to `Screenshots\burst_<id>\` in the game folder
 and needs a runtime that supports it; the command says so when it does not.
 [Driving A Running Client](../tools/docs/SESSIONS.md) explains how to read one.
 

@@ -24,10 +24,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shutil
 import struct
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,6 +43,8 @@ HEAT_FULL_SCALE = 0.10
 # A pixel counts as changed when its deviation from the settled image exceeds this.
 CHANGED_DEVIATION = 0.02
 GRID = 8  # the screen is reported as GRID x GRID cells, row 0 at the top
+# Threads for the per-frame and per-channel work. Each holds a few full-size images, so more is not better.
+_WORKERS = min(6, os.cpu_count() or 1)
 
 _FRAME_FILE = re.compile(r"^(\d+)_([A-Za-z0-9]+)\.dds$")
 
@@ -196,22 +201,45 @@ def _deviation(stack: np.ndarray, settled: np.ndarray | None = None) -> np.ndarr
     while a value its neighbourhood never settles on counts in full.
     """
     settled = np.median(stack, axis=0) if settled is None else settled
+    padded = _pad(settled)
     total = np.zeros(stack.shape[1:3], np.float32)
-    for frame in stack:
-        nearest = _nearest_difference(frame, settled)
+    for nearest in _parallel(lambda frame: _nearest_difference(frame, settled, padded), stack):
         total += nearest * nearest
     return np.sqrt(total / len(stack))
 
 
-def _nearest_difference(image: np.ndarray, other: np.ndarray) -> np.ndarray:
-    """For each pixel of `image`, its distance from the nearest of the nine pixels of `other` around it."""
-    height, width = image.shape[:2]
-    padded = np.pad(other, ((1, 1), (1, 1), (0, 0)), mode="edge")
+def _parallel(function, items) -> list:
+    """`function` over `items` on a few threads, in order. The array work releases the interpreter lock."""
+    items = list(items)
+    if len(items) < 2:
+        return [function(item) for item in items]
+    with ThreadPoolExecutor(max_workers=min(_WORKERS, len(items))) as pool:
+        return list(pool.map(function, items))
+
+
+def _pad(image: np.ndarray) -> np.ndarray:
+    return np.pad(image, ((1, 1), (1, 1), (0, 0)), mode="edge")
+
+
+def _nearest_difference(image: np.ndarray, other: np.ndarray, padded: np.ndarray | None = None) -> np.ndarray:
+    """For each pixel of `image`, its distance from the nearest of the nine pixels of `other` around it.
+
+    `padded` is `other` with its border repeated one pixel out, for a caller that compares many images with it.
+    """
+    height, width, channels = image.shape
+    padded = _pad(other) if padded is None else padded
     nearest = np.full((height, width), np.inf, np.float32)
+    scratch = np.empty_like(image)
+    distance = np.empty((height, width), image.dtype)
     for dy in range(3):
         for dx in range(3):
-            distance = np.abs(image - padded[dy : dy + height, dx : dx + width]).max(axis=-1)
-            nearest = np.minimum(nearest, distance)
+            np.subtract(image, padded[dy : dy + height, dx : dx + width], out=scratch)
+            np.abs(scratch, out=scratch)
+            # The largest of the channels, taken pairwise: reducing over a three-long axis is several times slower.
+            np.copyto(distance, scratch[..., 0])
+            for channel in range(1, channels):
+                np.maximum(distance, scratch[..., channel], out=distance)
+            np.minimum(nearest, distance, out=nearest)
     return nearest
 
 
@@ -260,6 +288,30 @@ def _sheet(tiles: list[tuple[str, Image.Image]], columns: int, tile_width: int) 
     return sheet
 
 
+Region = tuple[float, float, float, float]
+
+
+def parse_region(text: str) -> Region:
+    """`left,top,right,bottom` as fractions of the image, so one region fits channels of different sizes."""
+    try:
+        left, top, right, bottom = (float(part) for part in text.split(","))
+    except ValueError:
+        raise ValueError(f"'{text}' is not left,top,right,bottom") from None
+    if not (0.0 <= left < right <= 1.0 and 0.0 <= top < bottom <= 1.0):
+        raise ValueError(f"'{text}' is not a region inside the image: each of 0 to 1, left of right, top above bottom")
+    return left, top, right, bottom
+
+
+def _crop(image: np.ndarray, region: Region | None) -> np.ndarray:
+    """The part of a per-pixel map that a region covers, at least one pixel; the whole map with no region."""
+    if region is None:
+        return image
+    height, width = image.shape[:2]
+    left, top, right, bottom = region
+    x0, y0 = min(int(left * width), width - 1), min(int(top * height), height - 1)
+    return image[y0 : max(y0 + 1, round(bottom * height)), x0 : max(x0 + 1, round(right * width))]
+
+
 def _hot_cells(std: np.ndarray, count: int = 3) -> list[dict]:
     height, width = std.shape
     cells = []
@@ -294,9 +346,15 @@ def _ordered(channels) -> list[str]:
     return [name for name in _CHANNEL_ORDER if name in channels] + sorted(set(channels) - set(_CHANNEL_ORDER))
 
 
+def _stack(files: dict[int, Path], channel: str) -> np.ndarray:
+    """A channel's display images, one per frame in frame order."""
+    images = _parallel(lambda index: _display(channel, read_dds(files[index])), sorted(files))
+    return np.stack(images).astype(np.float32, copy=False)
+
+
 def _settle(files: dict[int, Path], channel: str) -> tuple[np.ndarray, np.ndarray]:
     """A channel's settled image, the per-pixel median over its burst, and each pixel's deviation from it."""
-    stack = np.stack([_display(channel, read_dds(files[index])) for index in sorted(files)]).astype(np.float32)
+    stack = _stack(files, channel)
     settled = np.median(stack, axis=0)
     return settled, _deviation(stack, settled)
 
@@ -345,8 +403,70 @@ def wait_complete(burst: Path, timeout: float, frames: int | None = None, poll: 
         time.sleep(poll)
 
 
-def analyze(burst: Path) -> dict:
-    """Decode a burst folder, write `analysis/`, and return the summary that is also written as summary.json."""
+_BURST_FOLDER = re.compile(r"^burst_(\d+)$")
+
+
+def list_bursts(screenshots: Path) -> list[dict]:
+    """The bursts in a game directory's Screenshots folder, oldest first, with what each holds and its size."""
+    found = []
+    if not screenshots.is_dir():
+        return found
+    for folder in screenshots.iterdir():
+        match = _BURST_FOLDER.match(folder.name)
+        if not match or not folder.is_dir():
+            continue
+        files = _frame_files(folder)
+        size = sum(path.stat().st_size for path in folder.rglob("*") if path.is_file())
+        # When the runtime wrote it; the folder's own time moves whenever an analysis is added.
+        listing = folder / "frames.txt"
+        found.append(
+            {
+                "id": int(match.group(1)),
+                "folder": str(folder),
+                "frames": max((len(group) for group in files.values()), default=0),
+                "channels": _ordered(files),
+                "megabytes": round(size / 1e6, 1),
+                "written": (listing if listing.exists() else folder).stat().st_mtime,
+                "analyzed": (folder / "analysis" / "summary.json").exists(),
+                "comparedWith": sorted(
+                    path.name.removeprefix("compare_") for path in folder.glob("compare_*") if path.is_dir()
+                ),
+            }
+        )
+    return sorted(found, key=lambda entry: (entry["written"], entry["id"]))
+
+
+def format_bursts(bursts: list[dict]) -> str:
+    if not bursts:
+        return "no bursts"
+    lines = [f"{'id':>12} {'frames':>6} {'MB':>8}  {'written':<19}  channels"]
+    for entry in bursts:
+        written = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(entry["written"]))
+        notes = ("  analyzed" if entry["analyzed"] else "") + "".join(
+            f"  compared with {name}" for name in entry["comparedWith"]
+        )
+        lines.append(
+            f"{entry['id']:>12} {entry['frames']:>6} {entry['megabytes']:>8.1f}  {written}  "
+            f"{' '.join(entry['channels'])}{notes}"
+        )
+    lines.append(f"{len(bursts)} bursts, {sum(entry['megabytes'] for entry in bursts):.1f} MB")
+    return "\n".join(lines)
+
+
+def remove(folder: Path) -> float:
+    """Deletes one burst folder and returns the megabytes it held. Only a folder named `burst_<id>` is removed."""
+    if not _BURST_FOLDER.match(folder.name) or not folder.is_dir():
+        raise SystemExit(f"{folder} is not a burst folder")
+    size = sum(path.stat().st_size for path in folder.rglob("*") if path.is_file())
+    shutil.rmtree(folder)
+    return size / 1e6
+
+
+def analyze(burst: Path, region: Region | None = None) -> dict:
+    """Decode a burst folder, write `analysis/`, and return the summary that is also written as summary.json.
+
+    With a region, the numbers describe that part of each channel; the images and the hottest cells stay whole.
+    """
     frames = _frame_files(burst)
     if not frames:
         raise SystemExit(f"No burst frames (NNN_<channel>.dds) in {burst}")
@@ -360,6 +480,7 @@ def analyze(burst: Path) -> dict:
         "heatFullScale": HEAT_FULL_SCALE,
         "changedDeviation": CHANGED_DEVIATION,
         "grid": GRID,
+        "region": None if region is None else list(region),
         "frames": _read_frames_file(burst),
         "channels": {},
     }
@@ -367,8 +488,7 @@ def analyze(burst: Path) -> dict:
     heat_tiles: list[tuple[str, Image.Image]] = []
     for channel in channels:
         indices = sorted(frames[channel])
-        stack = np.stack([_display(channel, read_dds(frames[channel][index])) for index in indices])
-        stack = stack.astype(np.float32)
+        stack = _stack(frames[channel], channel)
         height, width = stack.shape[1:3]
         deviation = _deviation(stack)
         raw_std = stack.std(axis=0).max(axis=-1)
@@ -379,20 +499,22 @@ def analyze(burst: Path) -> dict:
         first.save(out / f"{channel}_first.png")
         heat.save(out / f"{channel}_variation.png")
         _to_image(_heat(raw_std)).save(out / f"{channel}_variation_raw.png")
-        changed = float((deviation > CHANGED_DEVIATION).mean())
+        scope, raw_scope = _crop(deviation, region), _crop(raw_std, region)
+        changed = float((scope > CHANGED_DEVIATION).mean())
         first_tiles.append((f"{channel} {width}x{height}", first))
-        heat_tiles.append((f"{channel} changed {changed:.1%} p99 {np.percentile(deviation, 99):.3f}", heat))
+        heat_tiles.append((f"{channel} changed {changed:.1%} p99 {np.percentile(scope, 99):.3f}", heat))
 
         summary["channels"][channel] = {
             "frames": len(indices),
             "width": width,
             "height": height,
-            "meanDeviation": round(float(deviation.mean()), 5),
-            "p99Deviation": round(float(np.percentile(deviation, 99)), 5),
-            "maxDeviation": round(float(deviation.max()), 5),
+            "meanLevel": round(float(_crop(stack.mean(axis=0), region).mean()), 5),
+            "meanDeviation": round(float(scope.mean()), 5),
+            "p99Deviation": round(float(np.percentile(scope, 99)), 5),
+            "maxDeviation": round(float(scope.max()), 5),
             "changedPixelFraction": round(changed, 5),
-            "rawMeanStd": round(float(raw_std.mean()), 5),
-            "rawP99Std": round(float(np.percentile(raw_std, 99)), 5),
+            "rawMeanStd": round(float(raw_scope.mean()), 5),
+            "rawP99Std": round(float(np.percentile(raw_scope, 99)), 5),
             "frameToFrameMeanAbsDiff": [round(float(step), 5) for step in steps],
             "hottestCells": _hot_cells(deviation),
         }
@@ -404,7 +526,13 @@ def analyze(burst: Path) -> dict:
     return summary
 
 
-def compare(before: Path, after: Path, floor: Path | None = None, out: Path | None = None) -> dict:
+def compare(
+    before: Path,
+    after: Path,
+    floor: Path | None = None,
+    out: Path | None = None,
+    region: Region | None = None,
+) -> dict:
     """Compare two bursts of the same pose and scene, and write what changed between them.
 
     Two captures never match pixel for pixel: the path tracer's noise differs on every run, and whatever moves in
@@ -417,7 +545,8 @@ def compare(before: Path, after: Path, floor: Path | None = None, out: Path | No
     - with `floor`, a second capture of the `before` revision from another launch, the difference between the two
       `before` captures near that pixel, which excuses what differs between any two runs of one revision.
 
-    Without a floor the final image shows a few percent of pixels changed when nothing changed.
+    Without a floor the final image shows a few percent of pixels changed when nothing changed. With a region,
+    the numbers describe that part of each channel; the images and the hottest cells stay whole.
     """
     files_before, files_after = _frame_files(before), _frame_files(after)
     files_floor = _frame_files(floor) if floor is not None else {}
@@ -436,6 +565,7 @@ def compare(before: Path, after: Path, floor: Path | None = None, out: Path | No
         "heatFullScale": HEAT_FULL_SCALE,
         "changedDeviation": CHANGED_DEVIATION,
         "grid": GRID,
+        "region": None if region is None else list(region),
         "channels": {},
         "skipped": {},
     }
@@ -459,10 +589,11 @@ def compare(before: Path, after: Path, floor: Path | None = None, out: Path | No
             settled_floor, deviation_floor = _settle(files_floor[channel], channel)
             if settled_floor.shape == settled_before.shape:
                 floor_difference = _difference(settled_before, settled_floor)
-                floor_changed = round(float((floor_difference > CHANGED_DEVIATION).mean()), 5)
+                floor_changed = round(float((_crop(floor_difference, region) > CHANGED_DEVIATION).mean()), 5)
                 noise = np.maximum(noise, _spread(np.maximum(floor_difference, 2.0 * deviation_floor)))
         excess = np.maximum(difference - noise, 0.0)
-        changed = float((excess > CHANGED_DEVIATION).mean())
+        scope = _crop(excess, region)
+        changed = float((scope > CHANGED_DEVIATION).mean())
 
         height, width = excess.shape
         image_before, image_after, heat = _to_image(settled_before), _to_image(settled_after), _to_image(_heat(excess))
@@ -478,10 +609,12 @@ def compare(before: Path, after: Path, floor: Path | None = None, out: Path | No
             "width": width,
             "height": height,
             "changedPixelFraction": round(changed, 5),
-            "rawChangedPixelFraction": round(float((difference > CHANGED_DEVIATION).mean()), 5),
+            "rawChangedPixelFraction": round(float((_crop(difference, region) > CHANGED_DEVIATION).mean()), 5),
             "floorChangedPixelFraction": floor_changed,
-            "p99Excess": round(float(np.percentile(excess, 99)), 5),
-            "meanAbsDifference": round(float(np.abs(settled_before - settled_after).mean()), 5),
+            "p99Excess": round(float(np.percentile(scope, 99)), 5),
+            "meanAbsDifference": round(float(_crop(np.abs(settled_before - settled_after), region).mean()), 5),
+            "meanLevelBefore": round(float(_crop(settled_before, region).mean()), 5),
+            "meanLevelAfter": round(float(_crop(settled_after, region).mean()), 5),
             "hottestCells": _hot_cells(excess),
         }
 
@@ -496,33 +629,59 @@ def compare(before: Path, after: Path, floor: Path | None = None, out: Path | No
 def format_comparison(summary: dict) -> str:
     floor = "no noise floor given" if summary["floor"] is None else f"floor {Path(summary['floor']).name}"
     lines = [f"{Path(summary['before']).name} -> {Path(summary['after']).name} ({floor})"]
-    lines.append(f"{'channel':<10} {'size':>10} {'changed':>8} {'raw':>7} {'floor':>7} {'p99':>7}  hottest cell")
+    lines.append(
+        f"{'channel':<10} {'size':>10} {'changed':>8} {'raw':>7} {'floor':>7} {'p99':>7} {'level':>13}  hottest cell"
+    )
     for name, channel in summary["channels"].items():
         cell = channel["hottestCells"][0]
         floor_changed = channel["floorChangedPixelFraction"]
+        level = f"{channel['meanLevelBefore']:.3f}>{channel['meanLevelAfter']:.3f}"
         lines.append(
             f"{name:<10} {channel['width']:>5}x{channel['height']:<4} {channel['changedPixelFraction']:>7.1%} "
             f"{channel['rawChangedPixelFraction']:>6.1%} "
             f"{'-' if floor_changed is None else format(floor_changed, '.1%'):>7} {channel['p99Excess']:>7.4f}"
-            f"  row {cell['row']} col {cell['column']} ({cell['meanDeviation']:.4f})"
+            f" {level:>13}  row {cell['row']} col {cell['column']} ({cell['meanDeviation']:.4f})"
         )
     for name, reason in summary["skipped"].items():
         lines.append(f"{name:<10} skipped: {reason}")
+    if "composite" in summary["channels"]:
+        lines.append(_COMPOSITE_NOTE)
+    lines += _region_note(summary)
     return "\n".join(lines)
+
+
+_COMPOSITE_NOTE = (
+    "composite is only partly shaded each frame under sparse rendering: it varies inside a burst by design, "
+    "and a comparison excuses nearly all of it"
+)
+
+
+def _region_note(summary: dict) -> list[str]:
+    if not summary.get("region"):
+        return []
+    left, top, right, bottom = summary["region"]
+    return [
+        f"numbers are for the region {left:g},{top:g},{right:g},{bottom:g} (left,top,right,bottom as fractions); "
+        "the hottest cell is of the whole image"
+    ]
 
 
 def format_summary(summary: dict) -> str:
     lines = [f"{summary['burst']}: {len(summary['frames'])} frames recorded by the runtime"]
     lines.append(
-        f"{'channel':<10} {'size':>10} {'frames':>6} {'changed':>8} {'p99 dev':>8} {'raw std':>8}  hottest cell"
+        f"{'channel':<10} {'size':>10} {'frames':>6} {'changed':>8} {'p99 dev':>8} {'raw std':>8} {'level':>6}"
+        "  hottest cell"
     )
     for name, channel in summary["channels"].items():
         cell = channel["hottestCells"][0]
         lines.append(
             f"{name:<10} {channel['width']:>5}x{channel['height']:<4} {channel['frames']:>6} "
             f"{channel['changedPixelFraction']:>7.1%} {channel['p99Deviation']:>8.4f} {channel['rawMeanStd']:>8.4f}"
-            f"  row {cell['row']} col {cell['column']} ({cell['meanDeviation']:.4f})"
+            f" {channel['meanLevel']:>6.3f}  row {cell['row']} col {cell['column']} ({cell['meanDeviation']:.4f})"
         )
+    if "composite" in summary["channels"]:
+        lines.append(_COMPOSITE_NOTE)
+    lines += _region_note(summary)
     return "\n".join(lines)
 
 

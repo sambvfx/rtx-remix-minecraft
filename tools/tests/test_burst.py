@@ -278,6 +278,45 @@ def test_frames_left_by_an_earlier_longer_burst_are_not_part_of_this_one(tmp_pat
     assert summary["channels"]["beauty"]["frames"] == FRAMES
 
 
+def test_bursts_are_listed_with_their_size_and_removed_by_id(tmp_path, monkeypatch, capsys):
+    from rtx_tools import cli
+    from rtx_tools.benchmark import util
+
+    game_dir = tmp_path / "game"
+    screenshots = game_dir / "Screenshots"
+    _write_burst(screenshots / "burst_7")
+    _write_burst(screenshots / "burst_8")
+    (screenshots / "2026-01-01_00.00.00.png").write_bytes(b"not a burst")
+    monkeypatch.setattr(util, "RUN_DIR", game_dir)
+    monkeypatch.setattr(cli.client, "active", lambda: None)
+    monkeypatch.setattr(cli.session, "find_client", lambda native: None)
+    assert cli.main(["burst", "analyze", "7"]) == 0
+    capsys.readouterr()
+
+    assert cli.main(["burst", "list"]) == 0
+    out = capsys.readouterr().out
+    assert f"{FRAMES:>6}" in out and "beauty composite albedo" in out and "analyzed" in out
+    assert "2 bursts" in out
+    assert [entry["id"] for entry in burst.list_bursts(screenshots)] == [7, 8]
+
+    assert cli.main(["burst", "remove"]) == 2
+    assert cli.main(["burst", "remove", "7"]) == 0
+    assert not (screenshots / "burst_7").exists() and (screenshots / "burst_8").exists()
+    assert cli.main(["burst", "remove", "--all"]) == 0
+    assert "1 bursts removed" in capsys.readouterr().out
+    assert [path.name for path in screenshots.iterdir()] == ["2026-01-01_00.00.00.png"]
+
+
+def test_only_a_burst_folder_is_ever_removed(tmp_path):
+    keep = tmp_path / "Screenshots"
+    keep.mkdir()
+    (keep / "shot.png").write_bytes(b"x")
+
+    with pytest.raises(SystemExit):
+        burst.remove(keep)
+    assert (keep / "shot.png").exists()
+
+
 def test_a_bare_id_names_a_burst_in_the_game_directory(tmp_path, monkeypatch, capsys):
     from rtx_tools import cli
     from rtx_tools.benchmark import util
@@ -292,3 +331,62 @@ def test_a_bare_id_names_a_burst_in_the_game_directory(tmp_path, monkeypatch, ca
     assert (game_dir / "Screenshots" / "burst_7" / "analysis" / "summary.json").exists()
     assert cli.main(["burst", "compare", "burst_7", "7", "--out", str(tmp_path / "out")]) == 0
     assert "burst_7 -> burst_7" in capsys.readouterr().out
+
+
+def test_a_region_limits_the_numbers_to_that_part_of_every_channel(tmp_path, capsys):
+    from rtx_tools import cli
+
+    folder = tmp_path / "burst_1"
+    _write_burst(folder)
+
+    # The blinking square covers rows 12 to 36 and columns 120 to 152 of a 96 by 160 image.
+    inside = burst.analyze(folder, burst.parse_region("0.75,0.125,0.95,0.375"))
+    outside = burst.analyze(folder, burst.parse_region("0,0.5,0.5,1"))
+
+    assert inside["channels"]["beauty"]["changedPixelFraction"] == 1.0
+    assert outside["channels"]["beauty"]["changedPixelFraction"] == 0.0
+    assert inside["region"] == [0.75, 0.125, 0.95, 0.375]
+    # The hottest cell still names where in the whole image the change is.
+    assert outside["channels"]["beauty"]["hottestCells"] == inside["channels"]["beauty"]["hottestCells"]
+
+    assert cli.main(["burst", "analyze", str(folder), "--region", "0.75,0.125,0.95,0.375"]) == 0
+    out = capsys.readouterr().out
+    assert "numbers are for the region 0.75,0.125,0.95,0.375" in out
+    assert "composite is only partly shaded" in out
+
+    changed = _grey()
+    changed[0:12, 0:20] = 0.9
+    _write_beauty(tmp_path / "before", [_grey()] * 3)
+    _write_beauty(tmp_path / "after", [changed] * 3)
+    whole = burst.compare(tmp_path / "before", tmp_path / "after")
+    corner = burst.compare(tmp_path / "before", tmp_path / "after", region=(0.0, 0.0, 0.1, 0.1))
+    assert (
+        corner["channels"]["beauty"]["changedPixelFraction"] > 0.9 > whole["channels"]["beauty"]["changedPixelFraction"]
+    )
+
+
+@pytest.mark.parametrize("text", ["0.2,0.2,0.1,0.9", "0,0,1", "0,0,1.5,1", "a,b,c,d"])
+def test_a_region_that_is_not_inside_the_image_is_refused(text, capsys):
+    from rtx_tools import cli
+
+    with pytest.raises(ValueError):
+        burst.parse_region(text)
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["burst", "analyze", "burst_1", "--region", text])
+
+
+def test_the_numbers_say_how_bright_each_channel_is_as_well_as_how_much_it_changed(tmp_path, capsys):
+    from rtx_tools import cli
+
+    bright = _grey()
+    bright[:, :] = 0.8
+    _write_beauty(tmp_path / "before", [_grey()] * 3)
+    _write_beauty(tmp_path / "after", [bright] * 3)
+
+    summary = burst.compare(tmp_path / "before", tmp_path / "after")["channels"]["beauty"]
+    assert summary["meanLevelAfter"] == pytest.approx(0.8, abs=0.01)
+    assert summary["meanLevelBefore"] < summary["meanLevelAfter"]
+    assert burst.analyze(tmp_path / "after")["channels"]["beauty"]["meanLevel"] == pytest.approx(0.8, abs=0.01)
+
+    assert cli.main(["burst", "compare", str(tmp_path / "before"), str(tmp_path / "after")]) == 0
+    assert f"{summary['meanLevelBefore']:.3f}>{summary['meanLevelAfter']:.3f}" in capsys.readouterr().out

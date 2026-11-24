@@ -385,14 +385,16 @@ checkout. If its runtime manifest changed, restore that revision's pin with
 local runtime. Keep the shipped `packaging/rtx.conf` matched to the runtime too.
 `tools\rtx.bat launch` rebuilds and installs each revision, and refuses to start
 while a client from the checkout is still running. `/rtx camera hold` keeps the
-pose identical between the two captures, `/rtx settle` says when the scene has
-stopped changing, and `tools\rtx.bat session` can take both without anyone at
-the keyboard; see [Driving A Running Client](tools/docs/SESSIONS.md).
+pose identical between the two captures, `/rtx settle` says when the scene and
+the image have stopped changing, and `tools\rtx.bat session` can take both
+without anyone at the keyboard; see
+[Driving A Running Client](tools/docs/SESSIONS.md).
 
 F1 hides the first-person hand as well as the HUD. Vanilla skips
 `HeldItemRenderer.renderItem` when the HUD is hidden, and Remix captures from
 that call. Do not use F1 for a hand or held-item comparison. To avoid chat text,
-wait eleven seconds after the last command, beyond its ten-second fade.
+clear chat with F3+D, as `tools\rtx.bat session screenshot` does, or wait
+eleven seconds after the last command, beyond its ten-second fade.
 
 [Remix debug views](docs/GETTING_STARTED.md#viewing-a-remix-debug-view) separate
 geometry and material inputs from the final shaded image. Their indices belong

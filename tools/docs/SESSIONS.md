@@ -35,7 +35,9 @@ Minecraft records every chat line there, and the mod logs the result of its own
 tools\rtx.bat session wait
 tools\rtx.bat session status
 tools\rtx.bat session command "/rtx status"
-tools\rtx.bat session command "/rtx settle" --expect "Scene settled" --timeout 90
+tools\rtx.bat session command "/rtx camera hold" --expect "Camera held"
+tools\rtx.bat session settle
+tools\rtx.bat session burst 12
 tools\rtx.bat session key F2
 tools\rtx.bat session screenshot
 tools\rtx.bat session close
@@ -45,21 +47,49 @@ tools\rtx.bat session run steps.txt
 | Command | What it does |
 |---|---|
 | `wait` | Waits for the client's window, for the player to join a world, and for the game to answer a command, then prints `status` |
-| `status` | Prints the PID, window, game directory, log path, and whether the player has joined, the window is in the foreground, and it is responding |
-| `command "<chat line>"` | Types the line into chat and prints the log lines that followed |
+| `status` | Prints the PID, window, game directory, log path, the world the game was started into, and whether the player has joined, the window is in the foreground, and it is responding |
+| `command "<chat line>"` | Types the line into chat and prints what the game answered |
+| `settle` | Runs `/rtx settle`, waits for its verdict and prints it; fails when the scene did not settle. `--geometry` leaves the image out of the wait |
+| `burst [frames]` | Runs `/rtx capture burst`, waits until the runtime has written every file, and prints the burst's folder. `--id <n>` names the burst |
 | `key <name>...` | Presses keys: a letter, a digit, `F1` to `F24`, or a name such as `ESC`, `ENTER`, `TAB`. Names joined by `+` hold all but the last, as in `F3+T` |
-| `screenshot` | Presses `F2` and prints the path of the PNG the game wrote |
+| `screenshot` | Clears chat, presses `F2` and prints the path of the PNG the game wrote. `--keep-chat` leaves chat alone |
 | `close` | Closes the window as its close button does and waits for the game to exit |
 | `run <file>` | Runs a file of steps in one process; `-` reads the steps from standard input |
 
-`command` without `--expect` collects the log for `--settle` seconds (1.5 by
-default) and prints it. With `--expect <regex>` it waits up to `--timeout`
-seconds for a matching line and exits non-zero if none arrives. Give the
-expected reply whenever you know it: it is both faster and a real check that
-the command landed. Expect the reply that means success. `/rtx settle` answers
-`Scene settled ...` or `Scene NOT settled ...`, so expecting `Scene settled`
-with a timeout a little longer than the settle's own fails the step when the
-scene never went quiet.
+`command` prints what the game answered, not everything it logged: the chat
+lines as they appeared in chat, the server's records of operator commands, and
+any warning or error logged meanwhile. The game logs a ninety-line performance
+report every few seconds, which would otherwise bury the answer; `--all` prints
+every line, and `--match-only` prints only the lines `--expect` matches, for
+one value out of a long reply such as `/rtx status`.
+
+Without `--expect`, `command` collects the log for `--settle` seconds (1.5 by
+default). With `--expect <regex>` it waits up to `--timeout` seconds for a log
+line that matches and exits non-zero if none arrives. Give the expected reply
+whenever you know it: it is both faster and a real check that the command
+landed. Expect the reply that means success.
+
+`settle` and `burst` are the two commands whose replies need more than a match.
+`/rtx settle` answers `Scene settled ...` or `Scene NOT settled ...` after as
+long as its own timeout, and `settle` waits that long and fails on the second.
+`/rtx capture burst` answers when the burst starts, and `burst` waits until
+its files are complete before printing the folder.
+
+What the commands a session uses most answer, for `--expect`:
+
+| Command | Answer |
+|---|---|
+| `/rtx option <key>` | `Remix option <key> = <value>` |
+| `/rtx option <key> <value>` | `Remix option <key> set to <value>`, or `... NOT set: <why>` |
+| `/rtx setting <id>` | `Setting <id> = <value> (default <d>, range <a> to <b>)` |
+| `/rtx setting <id> <value>` | The same line ending `, for this session`, or `Setting NOT changed: <why>` |
+| `/rtx camera hold ...` | `Camera held at <x> <y> <z> yaw <yaw> pitch <pitch>` |
+| `/rtx camera release` | `Camera released`, or `Camera is not held.` |
+| `/rtx camera` | `Camera: idle`, with ` \| held at ...` while a pose is held |
+| `/function <name>` | `Running function <name>` |
+
+A runtime option takes a frame or two to resolve, so a read straight after a
+write can still show the old value.
 
 ### Steps Files
 
@@ -69,11 +99,10 @@ command line. Blank lines and lines starting with `#` are skipped, and
 character, so a regular expression is written without doubling.
 
 ```text
-# Hold a pose, wait for the scene to go quiet, and take a picture without chat in it.
+# Hold a pose, wait for the scene and the image to stop changing, and take a picture.
 command "/rtx setting framerate.unfocused max" --expect "Setting framerate.unfocused"
 command "/rtx camera hold 8.5 64 2.5 0 6" --expect "Camera held"
-command "/rtx settle" --expect "Scene settled" --timeout 90
-sleep 11
+settle
 screenshot
 ```
 
@@ -89,6 +118,28 @@ process finds the client once, so a step costs about a second where a separate
 work. `/rtx setting framerate.unfocused max` lifts the cap for the session, and
 `render.modSettings` in the tools configuration pins it for every launch.
 `status` reports whether the window is in the foreground.
+
+**A settle waits for the picture, not only the terrain.** A path-traced image
+goes on changing after the geometry is in place, and a capture taken meanwhile
+does not compare with one taken later. Measured in a still scene at 1280 by
+720: a burst taken 16 seconds after `/time set midnight` differed from later
+ones across 98% of the final image, one at 36 seconds across 11%, and from 46
+seconds on they agreed to 0.2%. Returning to noon took between 7 and 17
+seconds, and a placed block or a turned camera a second or two. It is the
+size of the change in lighting that counts, not the command: walling the
+camera into a dark room took 47 seconds.
+
+So `settle` waits until almost nothing in a coarse grid of the image moves and
+the image as a whole has stopped brightening or darkening. That takes about 7
+seconds in a still scene, 12 the first time after joining, 20 after a change to
+noon and 50 after a change to midnight; a burst taken when it replies matched
+one taken 25 seconds later to within 0.3% in each case. Give it
+`--timeout 120` after anything that relights the scene. Its reply ends `image steady`, or
+`image level, not still` where something animates: there part of the image
+moves for ever, and the wait ends once that movement has stopped shrinking,
+after 12 seconds or more. A reply that ends `image still ...` says what had
+not stopped. `settle --geometry` leaves the image out and takes half a second,
+which is enough before reading counts or text and not before a capture.
 
 **An open screen swallows chat.** A command typed while a menu or the pause
 screen is open disappears. When a command with `--expect` logs nothing at all,
@@ -112,11 +163,20 @@ the HUD, but not necessarily what the window presents: frame generation and the
 world-loading screen are composed later. For a fault in presentation, capture
 the window instead.
 
-**Chat stays in a screenshot for ten seconds.** Every reply is a chat line, and
-a settle reply carries a frame count that differs between runs. Sleep eleven
-seconds after the last command before a screenshot that will be compared, or
-hide chat in Minecraft's Chat Settings. `F1` hides chat too, but also the
-first-person hand. A burst's images never contain the HUD or chat.
+**A screenshot has Minecraft's vignette over it; a burst does not.** `beauty`
+is the runtime's output before Minecraft draws the HUD, and vanilla's vignette
+is part of the HUD: it darkens the screen, the edges most, where the player
+stands in the dark. At noon in the open the two images agreed at the centre
+and the screenshot was 2.5% darker in the corners; in a room lit by one torch
+the screenshot was 0.7 times as bright as the burst. Compare bursts with
+bursts and screenshots with screenshots. The first-person hand and what it
+holds are in both.
+
+**`screenshot` clears chat first.** Every reply is a chat line that stays on
+screen for ten seconds, and a settle reply carries numbers that differ between
+runs, so `screenshot` presses `F3+D`, which clears chat, before `F2`.
+`--keep-chat` leaves chat alone. The rest of the HUD stays; `F1` hides it, but
+also the first-person hand. A burst's images never contain the HUD or chat.
 
 **A held pose is what `/tp` takes.** `x y z` is the position of the player's
 feet, and yaw and pitch are the angles the `F3` screen shows: yaw 0 looks
@@ -135,10 +195,20 @@ flat, empty world that allows commands and holds still, with a `scene:build`
 function to fill in. See [Benchmark Fixtures](BENCHMARK_FIXTURES.md) for how a
 world fixture is laid out and staged.
 
-**When a script starts the tools, give them their own standard input.** Run
-from a script that shares its input with other processes, `rtx.bat` has been
-seen to block before printing anything. Redirecting its input from `NUL` (or
-the script language's equivalent) avoids that.
+**Git Bash rewrites a leading slash.** There `"/rtx status"` reaches the tool
+as a path under the Git folder, which the game would take for a chat message.
+`command` refuses a line that starts with a drive path. Set
+`MSYS_NO_PATHCONV=1`, or put the commands in a steps file, which no shell
+touches.
+
+**A released camera stays where it was held.** `/rtx camera release` only stops
+holding; it does not return the player to where they stood before the hold.
+
+**When a program starts the tools, give them their own standard input.**
+Started from a program that shares its input with other processes, `rtx.bat`
+has been seen to block before printing anything. `< NUL` in a batch file,
+`< /dev/null` in a POSIX shell or `stdin=subprocess.DEVNULL` in Python avoids
+that. A shell started by hand does not need it.
 
 ## Reading A Burst
 
@@ -148,27 +218,31 @@ behind it into `Screenshots/burst_<id>/` in the game directory. Every image of
 one frame comes from that same frame. It needs a runtime that has the
 `rtx.burstCapture` options; the command says so when it does not.
 
-```text
-command "/rtx capture burst 12 7" --expect "Burst capture 7: 12 frames"
-```
-
 ```batch
-tools\rtx.bat burst analyze 7 --wait 60 --frames 12
+tools\rtx.bat session burst 12 --id 7
+tools\rtx.bat burst analyze 7
+tools\rtx.bat burst list
+tools\rtx.bat burst remove 7
 ```
 
-A burst is named by its folder or, as here, by its id alone: an id is looked up
-in `Screenshots` in the running client's game directory, or the launcher's when
-no client is running.
+`session burst` sends the command, waits until the runtime has written every
+file, and prints the burst's folder. A burst is named by its folder or, as
+here, by its id alone: an id is looked up in `Screenshots` in the running
+client's game directory, or the launcher's when no client is running.
 
-The game replies when a burst starts, not when its files are written. `--wait`
-has `analyze` wait until `frames.txt` lists the frames asked for, every channel
-has a file for each, and the files have stopped growing.
+The game replies when a burst starts, not when its files are written. A burst
+started with a plain `command` therefore needs
+`burst analyze <id> --wait <seconds> --frames <n>`, which waits until
+`frames.txt` lists the frames asked for, every channel has a file for each, and
+the files have stopped growing.
 
 Use a new id for every burst in a session. The runtime starts a burst when the
 id changes, so the command refuses the id it used last. An id used in an
 earlier launch works: the new burst's images replace the old ones, `frames.txt`
 lists the new frames only, and images a longer old burst left behind are
-ignored. Without an id the command takes one from the clock.
+ignored. Without an id the command takes one from the clock. `burst list`
+shows the bursts in the game directory with their ids, frame counts and sizes,
+and `burst remove <id>...` or `burst remove --all` deletes them.
 
 `analyze` decodes the folder and writes `analysis/` beside the frames:
 
@@ -181,8 +255,18 @@ ignored. Without an id the command takes one from the clock.
 | `summary.json` | The numbers below, the hottest screen cells per channel, and the runtime's frame ids and time steps |
 
 It prints one line per channel: the fraction of pixels that changed, the 99th
-percentile deviation, and where on an 8 by 8 grid of the screen the channel
-changed most (row 0 is the top).
+percentile deviation, the channel's mean level (0 is black, 1 full scale), and
+where on an 8 by 8 grid of the screen the channel changed most (row 0 is the
+top). The level answers what a fraction cannot: whether a room is lit at all.
+
+A grid cell is larger than most things in a scene, and a whole-image fraction
+hides a small object: a glass block that varies at 9% of its own pixels is
+0.5% of the image. `--region <left>,<top>,<right>,<bottom>` on `analyze` and
+`compare` reports the numbers for that part of every channel, given as
+fractions of the image so that one region fits the final image and the
+smaller surface inputs alike. `--region 0.47,0.5,0.53,0.62` is a block near the
+middle of the screen. The images and the hottest cell stay those of the whole
+image.
 
 | Channel | What it is |
 |---|---|
@@ -228,6 +312,10 @@ One debug view can ride along: set it with
 `/rtx option rtx.debugView.debugViewIdx <index>` before the burst and it is
 dumped as `debugView` beside the final image of the same frame.
 
+The PNG files `analyze` and `compare` write are ordinary images. For a
+measurement the tables do not give, `uv run --project tools python` has NumPy
+and Pillow.
+
 ## Comparing Two Bursts
 
 ```batch
@@ -240,7 +328,8 @@ normally the base revision and the changed one. It writes `comparison.png`
 (before, after and change for every channel), `comparison.json`, and one
 before, after and change image per channel into `<after>/compare_<before>/`,
 or the folder `--out` names. `--wait` first waits for `<after>` to finish
-writing.
+writing. Neither burst needs an `analyze` first, and two twelve-frame bursts at
+1280 by 720 take about seven seconds.
 
 Two captures never match pixel for pixel, so `compare` does not subtract
 pictures. For each channel it takes the settled image of each burst, the
@@ -252,6 +341,8 @@ at that pixel:
   moves during a burst;
 - with `--floor`, what differs between `<before>` and a second capture of the
   same revision from another launch, which excuses what no two runs agree on.
+  When both bursts come from one session, for a switch flipped while the game
+  runs, the floor is a second capture of the first state from that session.
 
 | Column | Meaning |
 |---|---|
@@ -259,20 +350,32 @@ at that pixel:
 | `raw` | Fraction that differ at all, before any noise is excused |
 | `floor` | Fraction that differ between the two captures of the base revision |
 | `p99` | 99th percentile of the difference above noise |
+| `level` | Mean level of the channel before and after, 0 black to 1 full scale |
 | hottest cell | Where on the 8 by 8 screen grid the change is concentrated |
 
-What to expect, from the same still scene captured in separate launches:
+What to expect from a still scene, twelve frames a burst, each capture taken
+after a settle:
 
 | Comparison | `beauty` | `albedo` | `normal` | `linearZ` |
 |---|---|---|---|---|
-| Same revision, no floor | 2.7% | 4.2% | 0.2% | 0.1% |
-| Same revision, with floor | 0.7% | 0.8% | 0.1% | 0.1% |
-| One block added, with floor | 5.1% | 4.1% | 2.0% | 2.1% |
+| Separate launches, same revision, no floor | 2.7% | 4.2% | 0.2% | 0.1% |
+| Separate launches, same revision, with floor | 0.7% | 0.8% | 0.1% | 0.1% |
+| Separate launches, one block added, with floor | 5.1% | 4.1% | 2.0% | 2.1% |
+| One session, nothing changed, no floor | 0.1% | 1.8% | 0.1% | 0.0% |
+| One session, nothing changed, with floor | 0.0% | 0.6% | 0.0% | 0.0% |
 
-So a floor is worth a third capture when the final image matters, the surface
-inputs can be compared without one, and a result under about one percent of
-`beauty` or `albedo` is not evidence of a change. The residue sits on glass and
-water; the hottest cell says whether a change is there or somewhere new.
+So within one session the final image of an unchanged scene differs at about
+0.1% of pixels and half a percent is already a change, while across launches
+it needs a floor, and a result under about one percent is then not evidence.
+The surface geometry can be compared without a floor either way.
+
+`albedo` is the noisy channel, most of all over glass and water. Without a
+floor an unchanged scene with one glass block showed 6.4% with four frames a
+burst, 1.8% with twelve, 1.7% with twenty-four and 0.8% with forty-eight, and
+a plain stone room lit by one torch about 3% with twelve. Judge it with a
+floor, or by whether its hottest cell is where it always is or somewhere new.
+A longer burst costs time and space in proportion: twelve frames take 3
+seconds to capture and 7 to compare, forty-eight take 6 and 20.
 
 `compare` cannot make a moving scene comparable. Mobs, particles and clouds are
 somewhere else in every capture; take them out of the scene or compare the

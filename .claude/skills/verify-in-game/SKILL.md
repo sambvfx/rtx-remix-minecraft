@@ -18,15 +18,17 @@ answers the question. Every task needs its own scene and its own evidence.
 
 | To | Use |
 |---|---|
-| Make a world to build a scene in | `tools\rtx.bat world new <name>`: a flat, empty world that allows commands and holds still |
+| Make a world to build a scene in | `tools\rtx.bat world new <name> [--scene <file>]`: a flat, empty world that allows commands and holds still |
 | Start the game | `tools\rtx.bat launch`, optionally `--world <name> --loader <id>`; it builds, installs and starts through a signed-in Prism, and returns when the game exits, so run it in the background. `tools\rtx.bat doctor` says whether a launch would be blocked |
 | Wait, send commands and keys, screenshot, close | `tools\rtx.bat session ...`, or `session run <steps file>` for many steps in one process |
-| Know the scene has stopped changing | `/rtx settle [quietFrames] [timeoutSeconds]` |
+| Know the scene has stopped changing | `session settle`, which runs `/rtx settle` and waits for its verdict: terrain in place and the image no longer converging. `--geometry` skips the image |
 | Put the camera somewhere and keep it there | `/rtx camera hold [x y z yaw pitch]`, `/rtx camera release` |
 | Change the renderer without a restart | `/rtx option <key> [value]` for runtime options, `/rtx setting <id> [value]` for the mod's own |
-| See more than the final image | `/rtx capture burst [frames] [id]`, then `tools\rtx.bat burst analyze <folder>` |
-| Tell what changed between two revisions | `tools\rtx.bat burst compare <before> <after> [--floor <before-again>]` |
-| Read state as text | `/rtx status`, `/rtx lights`, `logs/latest.log`, `rtx-remix/logs/remix-dxvk.log` |
+| See more than the final image | `session burst [frames]`, which runs `/rtx capture burst` and waits for the files, then `tools\rtx.bat burst analyze <id>` |
+| Tell what changed between two captures | `tools\rtx.bat burst compare <before> <after> [--floor <before-again>]` |
+| Get the numbers for one object rather than the screen | `--region <left>,<top>,<right>,<bottom>` on `burst analyze` and `burst compare`, in fractions of the image |
+| See what bursts exist and free their space | `tools\rtx.bat burst list`, `tools\rtx.bat burst remove <id>...` |
+| Read state as text | `/rtx status`, `/rtx lights`, `logs/latest.log`, `rtx-remix/logs/remix-dxvk.log`. `Active Lights` in the status counts the lights the mod draws itself: the sky's, placed Copper Beacons, and those entities carry, a held torch among them. `/rtx lights` counts terrain block lights |
 
 [Driving A Running Client](../../../tools/docs/SESSIONS.md) has the commands, the
 steps-file format, and how to read a burst. The
@@ -41,8 +43,11 @@ two logs are cheap to read and often answer the question. A still scene whose
 counts keep moving is churning. Open images when a number or the task calls for
 them.
 
-**A screenshot** shows the final image at one instant. Take the before and the
-after from the same held pose, after a settle, at the same time of day.
+**A screenshot** shows the final image at one instant, as the player sees it.
+Take the before and the after from the same held pose, after a settle, at the
+same time of day. It has the HUD on it, and with the HUD vanilla's vignette,
+which darkens the picture where the player stands in the dark; a burst's
+`beauty` image has neither, so compare like with like.
 
 **A burst** shows change over time and separates stages. It dumps the final
 image and the surface inputs behind it from consecutive frames, and the
@@ -52,13 +57,26 @@ still scene points at capture or materials. Animated things and path-tracing
 noise vary by design, so have something to compare with: the same pose on the
 base revision, or a plain opaque surface in the same frame.
 
+The tables give each channel's mean level as well as how much of it changed,
+which is the quick answer to "is it lit" or "did it get brighter".
+
 **A comparison of two bursts** says what a change did. Two launches never
 match pixel for pixel: the same revision captured twice differs at a few
 percent of the final image and almost nowhere in the surface geometry. `burst
 compare` excuses what varies inside a burst, and with a second capture of the
 base revision as `--floor`, what differs between any two runs. Read its result
 against that floor, and take mobs, particles and clouds out of a scene you mean
-to compare, because nothing can excuse those.
+to compare, because nothing can excuse those. `compare` reads the two bursts
+directly; neither needs an `analyze` first.
+
+**A switch flipped in one session** is the quietest comparison there is, since
+nothing but the switch differs: an `/rtx option` or `/rtx setting`, a block
+placed, the time of day. Capture, flip, settle, capture, flip back, settle,
+capture again. The third capture is the floor for the first two
+(`burst compare 1 2 --floor 3`), and comparing it with the first shows whether
+the switch really went back. Settle after every flip: the image takes from a
+few seconds to most of a minute to stop moving, and a burst taken sooner
+differs from one taken later by more than most changes do.
 
 **A Remix debug view** isolates one input: texture coordinates, normals,
 emission, mesh identity. Switch it live with
@@ -80,9 +98,10 @@ creative mode, commands allowed, and nothing that moves by itself (no daylight
 cycle, weather, mob spawning, fire spread or random ticks, time at noon). Its
 data pack has one function, `scene:build`, in
 `world/datapacks/scene/data/scene/function/build.mcfunction`: put the scene
-there. `launch --world <name>` stages the world, and each launch stages it
-again, so whatever the function builds is rebuilt every time. An existing save
-becomes a fixture the same way with `world import <save> --name <name>`.
+there, or name a file with `--scene`. `launch --world <name>` stages the world,
+and each launch stages it again, so whatever the function builds is rebuilt
+every time. An existing save becomes a fixture the same way with
+`world import <save> --name <name>`.
 
 Facts about datapacks on 1.21.1:
 
@@ -101,6 +120,11 @@ Facts about datapacks on 1.21.1:
 A flat world, a fixed time, weather off and mob spawning off keep a scene still
 enough that what varies is what you are testing.
 
+To test a light, shut the daylight out: a torch is invisible at noon, and
+midnight still has sky light. A hollow box of blocks around the camera
+(`/fill ... hollow`) is black inside. Relighting a scene that much takes the
+image most of a minute to settle.
+
 ## A Worked Example
 
 [example/](example/) holds one small check from end to end, to adapt rather than
@@ -109,11 +133,10 @@ to follow: [build.mcfunction](example/build.mcfunction) is a scene, and
 again.
 
 ```batch
-tools\rtx.bat world new scratch
-copy .claude\skills\verify-in-game\example\build.mcfunction tools\assets\worlds\scratch\world\datapacks\scene\data\scene\function\build.mcfunction
+tools\rtx.bat world new scratch --scene .claude\skills\verify-in-game\example\build.mcfunction
 tools\rtx.bat launch --world scratch
 tools\rtx.bat session run .claude\skills\verify-in-game\example\steps.txt
-tools\rtx.bat burst compare 1 2 --wait 60
+tools\rtx.bat burst compare 1 2
 tools\rtx.bat session close
 ```
 
@@ -130,25 +153,34 @@ every channel.
 - **An open screen swallows chat.** Give `session command` an `--expect` so a
   lost command is noticed. Escape with no screen open opens the pause menu,
   which pauses a single-player world.
+- **Git Bash turns `"/rtx ..."` into a path** before the tool sees it. Set
+  `MSYS_NO_PATHCONV=1` there, or use a steps file, PowerShell or cmd.
 - **`F2` reads Minecraft's framebuffer**, not what the window presents. Frame
   generation and the world-loading screen are composed later, so a fault there
   needs a capture of the window.
 - **`F1` hides the first-person hand as well as the HUD.** Do not use it for a
   held-item check.
-- **Chat stays in a screenshot for ten seconds** after the last reply, and a
-  settle reply differs between runs. Sleep eleven seconds before a screenshot
-  you will compare. A burst's images have no HUD or chat.
-- **A burst's reply means it started.** `burst analyze --wait` waits for the
-  files. Each burst in a session needs a new id.
+- **`session screenshot` clears chat first**, because every reply stays in
+  chat for ten seconds. A picture taken with `key F2` has those replies in it.
+  A burst's images have no HUD or chat.
+- **The game answers a burst when it starts, not when it is written.**
+  `session burst` waits for the files and prints the folder. Sent as a plain
+  command, a burst needs `burst analyze --wait` and an id the session has not
+  used.
 - **One client per checkout, and no Gradle while it runs.** Close the game
   before building again, or use another worktree.
 - **A burst needs a runtime that has it.** The command says when the staged
-  runtime does not. Twelve frames are about 200 MB; delete bursts you are done
-  with.
-- **The first launch on a machine compiles shaders** and the first sight of
-  anything builds its geometry. A settle waits those out; a fixed sleep guesses.
+  runtime does not. Twelve frames are about 200 MB; `burst list` shows what is
+  there and `burst remove` deletes what you are done with.
+- **The first launch on a machine compiles shaders**, the first sight of
+  anything builds its geometry, and the image goes on converging after both. A
+  settle waits all of that out; a fixed sleep guesses. It replies
+  `image steady`, or `image level, not still` in a scene where something
+  animates, which is as still as that scene gets.
 - **A change made with `/rtx option` or `/rtx setting` lasts for the session.**
-  Put back what you changed if the session goes on to other checks.
+  Read a value before you change it, and put back what you changed if the
+  session goes on to other checks. `/rtx camera release` stops holding the
+  camera and leaves the player where the hold put them.
 
 ## Saying What You Found
 

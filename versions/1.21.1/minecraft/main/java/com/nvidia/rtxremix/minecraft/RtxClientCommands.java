@@ -1497,35 +1497,48 @@ public final class RtxClientCommands<S> {
     /**
      * Replies once the scene has stopped changing under the camera, so a
      * script can wait for that instead of sleeping. The reply arrives some
-     * frames after the command, in chat and in the log.
+     * frames after the command, in chat and in the log. {@code geometry}
+     * leaves the image out of the wait, for a caller that only needs the
+     * terrain in place and cannot spare the seconds a path-traced image takes
+     * to stop moving.
      */
     LiteralArgumentBuilder<
             S> settleCommand() {
-        return literal("settle")
+        return settleArguments(
+                literal("settle").then(settleArguments(literal("geometry"), false)),
+                true);
+    }
+
+    private LiteralArgumentBuilder<S> settleArguments(LiteralArgumentBuilder<S> node, boolean watchImage) {
+        return node
             .executes(context -> startSettle(
-                    context.getSource(), SceneSettle.DEFAULT_QUIET_FRAMES, SceneSettle.DEFAULT_TIMEOUT_SECONDS))
+                    context.getSource(), SceneSettle.DEFAULT_QUIET_FRAMES, SceneSettle.DEFAULT_TIMEOUT_SECONDS,
+                    watchImage))
             .then(argument("quietFrames", IntegerArgumentType.integer(1, 100_000))
                 .executes(context -> startSettle(
                         context.getSource(),
                         IntegerArgumentType.getInteger(context, "quietFrames"),
-                        SceneSettle.DEFAULT_TIMEOUT_SECONDS))
+                        SceneSettle.DEFAULT_TIMEOUT_SECONDS,
+                        watchImage))
                 .then(argument("timeoutSeconds", IntegerArgumentType.integer(1, 3600))
                     .executes(context -> startSettle(
                             context.getSource(),
                             IntegerArgumentType.getInteger(context, "quietFrames"),
-                            IntegerArgumentType.getInteger(context, "timeoutSeconds")))));
+                            IntegerArgumentType.getInteger(context, "timeoutSeconds"),
+                            watchImage))));
     }
 
-    private int startSettle(S source, int quietFrames, int timeoutSeconds) {
+    private int startSettle(S source, int quietFrames, int timeoutSeconds, boolean watchImage) {
         RemixRenderer renderer = renderer();
         if (renderer == null || !renderer.isInitialized()) {
             feedback(source, Component.literal("Scene NOT settled: the Remix renderer is not initialized"));
             return 0;
         }
-        renderer.getSceneSettle().start(quietFrames, timeoutSeconds,
+        renderer.getSceneSettle().start(quietFrames, timeoutSeconds, watchImage,
                 message -> feedback(source, Component.literal(message)));
         // Acknowledged at once: the result line comes frames later, and a command that logs nothing looks lost.
-        String message = "Scene settle wait started: " + quietFrames + " quiet frames, timeout " + timeoutSeconds + " s";
+        String message = "Scene settle wait started: " + quietFrames + " quiet frames, timeout " + timeoutSeconds
+                + " s" + (watchImage ? "" : ", geometry only");
         LOGGER.info(message);
         feedback(source, Component.literal(message));
         return 1;
