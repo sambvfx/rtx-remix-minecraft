@@ -2887,7 +2887,14 @@ def find_checkout_java_processes(
     exact ownership path.
     """
     root = str(project_dir or util.PROJECT_DIR).lower().replace("/", "\\").rstrip("\\")
-    owned = re.compile(re.escape(root) + r"\\(?:" + "|".join(map(re.escape, CHECKOUT_CLIENT_DIRS)) + r")\\")
+    # A loader module keeps its own .gradle and build under versions/<minecraft>/<loader>/, and those are what a
+    # Gradle-started client of that loader names.
+    owned = re.compile(
+        re.escape(root)
+        + r"\\(?:versions\\[^\\]+\\[^\\]+\\)?(?:"
+        + "|".join(map(re.escape, CHECKOUT_CLIENT_DIRS))
+        + r")\\"
+    )
     instance = (
         None
         if game_dir is None

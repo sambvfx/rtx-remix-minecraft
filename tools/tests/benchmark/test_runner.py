@@ -3518,6 +3518,20 @@ class LiveClientPreflightTests(unittest.TestCase):
 
         self.assertEqual([pid for pid, _ in matches], [101])
 
+    def test_find_checkout_java_processes_matches_a_client_gradle_started_from_a_loader_module(self):
+        project = Path(r"C:\work\rtx-remix-minecraft")
+        module = rf"{project}\versions\1.21.1\fabric"
+        client = (
+            rf"C:\jdk\bin\java.exe -Dfabric.dli.config={module}\.gradle\loom-cache\launch.cfg"
+            rf" @{module}\build\loom-cache\argFiles\runClient net.fabricmc.devlaunchinjector.Main"
+        )
+        # A file under versions/ that is not a module's Gradle or build output does not make a client.
+        source_reader = rf"C:\jdk\bin\java.exe -jar C:\tools\lint.jar {project}\versions\1.21.1\minecraft\main\java"
+
+        matches = runner.find_checkout_java_processes([(1, client), (2, source_reader)], project_dir=project)
+
+        self.assertEqual([pid for pid, _ in matches], [1])
+
     def test_find_checkout_java_processes_tells_a_checkout_from_its_nested_worktrees_and_siblings(self):
         project = Path(r"C:\work\rtx-remix-minecraft")
         worktree = project / ".claude" / "worktrees" / "feature"
