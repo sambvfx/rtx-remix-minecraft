@@ -16,7 +16,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Answers {@code /rtx settle}: watches rendered frames and reports once the
+ * Answers {@code /rtx dev settle}: watches rendered frames and reports once the
  * scene has been quiet for a run of them, or says what was still busy when the
  * wait ran out.
  *

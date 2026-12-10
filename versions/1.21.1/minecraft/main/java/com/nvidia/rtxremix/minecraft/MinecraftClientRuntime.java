@@ -349,6 +349,7 @@ public final class MinecraftClientRuntime implements MinecraftRuntime.Host {
         renderer.getBenchmarkController().onDisconnect(renderer.getPerfTimer());
         renderer.getCameraController().resetSession();
         renderer.getSceneSettle().cancel();
+        renderer.getFrameMeasure().cancel();
         releaseWorldState(renderer);
     }
 
@@ -380,6 +381,7 @@ public final class MinecraftClientRuntime implements MinecraftRuntime.Host {
             renderer.getCameraController().resetSession();
         }
         renderer.getSceneSettle().cancel();
+        renderer.getFrameMeasure().cancel();
         releaseWorldState(renderer);
         ZoneRegistry zones = renderer.getZoneRegistry();
         restoreWorldSavedZones(client, renderer, zones);

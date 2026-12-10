@@ -69,10 +69,12 @@ loom {
             if (benchmarkQuickPlayWorld.isPresent()) {
                 programArgs "--quickPlaySingleplayer", benchmarkQuickPlayWorld.get()
             }
-            // Optional --username passthrough for runClient.
-            if (project.hasProperty('mcUsername')) {
-                programArgs "--username", project.property('mcUsername')
-            }
+            // The player's name, which also picks the default skin. Left to
+            // the game it is Player plus a random number, a different player
+            // each run; Dev is what the Forge and NeoForge development
+            // clients use. `-PmcUsername=<name>` names another, for a second
+            // client on one server.
+            programArgs "--username", project.findProperty('mcUsername') ?: 'Dev'
             // Set Remix's graphics preset for this runClient launch only:
             // `gradlew runClient -PrtxPreset=high`.
             if (project.hasProperty('rtxPreset')) {

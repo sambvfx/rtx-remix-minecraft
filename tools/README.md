@@ -111,6 +111,7 @@ tools\rtx.bat run --world MyWorld --camera benchmark --resource-pack none
 tools\rtx.bat open
 tools\rtx.bat session status
 tools\rtx.bat session run steps.txt
+tools\rtx.bat session measure 10
 tools\rtx.bat session burst 12
 tools\rtx.bat burst analyze <burst>
 tools\rtx.bat burst compare <before> <after>
@@ -150,7 +151,7 @@ the second benchmarks a save you imported and recorded a camera for.
   scene and the image to settle, captures bursts, presses keys, takes
   screenshots, and closes the game, one step per call or a file of steps with
   `session run`. It never launches the game. `rtx.bat burst analyze` turns a
-  `/rtx capture burst` folder into previews, per-pixel variation images, and
+  `/rtx dev capture burst` folder into previews, per-pixel variation images, and
   numbers, `rtx.bat burst compare` reports what changed between two bursts
   above the noise between runs, and `burst list` and `burst remove` manage the
   space they take. See [Driving A Running Client](docs/SESSIONS.md).

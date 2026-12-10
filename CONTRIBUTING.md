@@ -298,12 +298,15 @@ tools\rtx.bat world stage <world> --game-dir run
 `world stage` replaces `run/saves/<world>` with the fixture's world and sets
 the options a scripted session needs in `run/options.txt`; without them the
 first-run accessibility screen sits in front of the world and an unfocused
-window opens the pause menu. The Gradle command returns when the game exits,
-so a script runs it in the background, and no other Gradle task may run in the
-checkout meanwhile. `tools\rtx.bat session` and `tools\rtx.bat burst` find
-this client as they do one Prism started; see
-[Driving A Running Client](tools/docs/SESSIONS.md). Only Fabric's task reads
-the quick-play property; on the other loaders, join the world from the menu.
+window opens the pause menu. It also gives every loader's client one silent
+1280x720 window, one view, English replies and no frame cap behind other
+windows; [Driving A Running Client](tools/docs/SESSIONS.md) lists what
+it sets. The player is named `Dev` on every loader. The Gradle command returns
+when the game exits, so a script runs it in the background, and no other
+Gradle task may run in the checkout meanwhile. `tools\rtx.bat session` and
+`tools\rtx.bat burst` find this client as they do one Prism started. Only
+Fabric's task reads the quick-play property and `-PmcUsername=<name>`; on the
+other loaders, join the world from the menu.
 
 This is a development tool, not a way to play. It runs the Mojmap-named
 development client under a development player name, not the packaged JAR on a
@@ -404,17 +407,17 @@ and world; `build`, `test`, and `package` never do.
 
 Capture both revisions from one dedicated, clean worktree so its
 checkout-specific Prism instance keeps the save, pose, and `options.txt`
-settings unchanged. Stop the client, check out the comparison revision detached, launch
-it with `tools\rtx.bat launch` and capture it, then return to the feature
+settings unchanged. Stop the client, check out the comparison revision detached,
+launch it with `tools\rtx.bat launch` and capture it, then return to the feature
 revision and repeat. The integrated Java facade and JNI sources switch with the
 checkout. If its runtime manifest changed, restore that revision's pin with
 `tools\rtx.bat sdk packman` before launching, or explicitly select the matching
 local runtime. Keep the shipped `packaging/rtx.conf` matched to the runtime too.
 `tools\rtx.bat launch` rebuilds and installs each revision, and refuses to start
-while a client from the checkout is still running. `/rtx camera hold` keeps the
-pose identical between the two captures, `/rtx settle` says when the scene and
-the image have stopped changing, and `tools\rtx.bat session` can take both
-without anyone at the keyboard; see
+while a client from the checkout is still running. `/rtx dev camera hold` keeps
+the pose identical between the two captures, `/rtx dev settle` says when the
+scene and the image have stopped changing, and `tools\rtx.bat session` can take
+both without anyone at the keyboard; see
 [Driving A Running Client](tools/docs/SESSIONS.md).
 
 F1 hides the first-person hand as well as the HUD. Vanilla skips

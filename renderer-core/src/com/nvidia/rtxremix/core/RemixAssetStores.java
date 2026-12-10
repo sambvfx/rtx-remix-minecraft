@@ -9,6 +9,7 @@ import com.nvidia.rtxremix.minecraft.asset.RemixInstanceStore;
 import com.nvidia.rtxremix.minecraft.asset.RemixLightStore;
 import com.nvidia.rtxremix.minecraft.asset.RemixMaterialStore;
 import com.nvidia.rtxremix.minecraft.asset.RemixMeshStore;
+import com.nvidia.rtxremix.minecraft.asset.RemixAssetStore;
 import com.nvidia.rtxremix.minecraft.asset.RemixTextureStore;
 
 /** Owns the process-wide Remix asset stores used by one renderer scene. */
@@ -44,6 +45,21 @@ public final class RemixAssetStores implements AutoCloseable {
         if (RemixTextureStore.get() != null) RemixTextureStore.get().gc();
         if (RemixMaterialStore.get() != null) RemixMaterialStore.get().gc();
         if (RemixLightStore.get() != null) RemixLightStore.get().gc();
+    }
+
+    /**
+     * How many assets of each kind the stores hold now. A count that is
+     * higher after a world or a resource reload than before it is one the
+     * renderer never destroyed.
+     */
+    public static String describeCounts() {
+        return count(RemixMeshStore.get()) + " meshes, " + count(RemixInstanceStore.get()) + " instances, "
+                + count(RemixTextureStore.get()) + " textures, " + count(RemixMaterialStore.get()) + " materials, "
+                + count(RemixLightStore.get()) + " lights";
+    }
+
+    private static int count(RemixAssetStore<?> store) {
+        return store != null ? store.size() : 0;
     }
 
     @Override

@@ -2555,6 +2555,22 @@ def fullscreen_resolution_option_value(width: int, height: int, *, pin_display: 
     return f"{width}x{height}@60:24"
 
 
+def picture_option_values(config: dict) -> dict[str, str]:
+    """The options.txt values that decide what is drawn and how fast, from the config's render block.
+
+    A launch and a staged game directory both write these, so a client started either way draws the same view.
+    """
+    render = config.get("render") or {}
+    return {
+        "enableVsync": "true" if render.get("vsync") else "false",
+        "fov": minecraft_fov_option_value(render.get("fov", 70)),
+        "graphicsMode": str(render.get("graphicsMode", 1)),
+        "maxFps": str(render.get("maxFps", 260)),
+        "renderDistance": str(render.get("renderDistance", 32)),
+        "simulationDistance": str(render.get("simulationDistance", 12)),
+    }
+
+
 def write_options(config: dict, *, resource_pack_files: list[str] | None = None, pin_display: bool = False) -> None:
     """Write options.txt in the game directory (util.RUN_DIR) from `config`.
 
@@ -2576,13 +2592,8 @@ def write_options(config: dict, *, resource_pack_files: list[str] | None = None,
         *(f"file/{file_name}" for file_name in resource_pack_files),
     ]
     values = {
-        "enableVsync": "true" if render.get("vsync") else "false",
+        **picture_option_values(config),
         "fullscreen": "true" if render.get("fullscreen") else "false",
-        "fov": minecraft_fov_option_value(render.get("fov", 70)),
-        "graphicsMode": str(render.get("graphicsMode", 1)),
-        "maxFps": str(render.get("maxFps", 260)),
-        "renderDistance": str(render.get("renderDistance", 32)),
-        "simulationDistance": str(render.get("simulationDistance", 12)),
         "pauseOnLostFocus": "false",
         "resourcePacks": json.dumps(resource_pack_options, separators=(",", ":")),
         "onboardAccessibility": "false",

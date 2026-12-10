@@ -540,6 +540,8 @@ def cmd_world_stage(args) -> int:
     save = game_dir.stage_world(args.world, target_dir)
     print(f"Staged {save}")
     print(f"Session options set in {target_dir / 'options.txt'}")
+    print(f"Mod settings set in {target_dir / 'config' / runner.RTX_SETTINGS_FILE}")
+    print(f"Forge and NeoForge window size set in {target_dir / 'config' / 'fml.toml'}")
     print(f"Quick-play world name: {save.name}")
     return 0
 
@@ -628,33 +630,45 @@ def cmd_target_status(args) -> int:
 
 
 def _burst_folder(value: Path) -> Path:
-    """A burst folder given as a path, or as a bare id or `burst_<id>` name in the game's Screenshots folder.
+    """A burst folder given as a path, or as a bare id or `burst_<id>` name in a game's Screenshots folder.
 
-    The game directory is the running client's when there is one, since a client Gradle started keeps its own,
-    and the launcher's otherwise.
+    An id is looked for where the running client writes, then where the launcher's game and a development
+    client do, so a burst can still be named by its id once the game that took it has closed.
     """
     direct = util.project_path(value)
     text = str(value)
     if direct.exists() or not re.fullmatch(r"(burst_)?\d+", text):
         return direct
-    return _burst_screenshots() / (text if text.startswith("burst_") else f"burst_{text}")
+    name = text if text.startswith("burst_") else f"burst_{text}"
+    folders = _burst_screenshots()
+    return next((folder / name for folder in folders if (folder / name).is_dir()), folders[0] / name)
 
 
-def _burst_screenshots() -> Path:
-    """Where the game writes bursts: Screenshots in the running client's game directory, else the launcher's."""
+def _burst_screenshots() -> list[Path]:
+    """Where bursts can be: Screenshots in the running client's game directory first, then the launcher's
+    and a development client's."""
     client.active()
-    game_dir = util.RUN_DIR
+    game_dirs = [util.RUN_DIR, util.PROJECT_DIR / "run"]
     if os.name == "nt":
         from ._diag_win32 import Win32
 
         running = session.find_client(Win32())
         if running is not None:
-            game_dir = running.game_dir
-    return game_dir / "Screenshots"
+            game_dirs.insert(0, running.game_dir)
+    folders: list[Path] = []
+    for candidate in game_dirs:
+        folder = candidate / "Screenshots"
+        if folder not in folders:
+            folders.append(folder)
+    return folders
+
+
+def _all_bursts() -> list[dict]:
+    return [entry for folder in _burst_screenshots() for entry in burst.list_bursts(folder)]
 
 
 def cmd_burst_list(args) -> int:
-    bursts = burst.list_bursts(_burst_screenshots())
+    bursts = _all_bursts()
     if args.json:
         print(json.dumps(bursts, indent=2))
     else:
@@ -667,7 +681,7 @@ def cmd_burst_remove(args) -> int:
         print("error: name the bursts to remove, or give --all", file=sys.stderr)
         return 2
     if args.all:
-        folders = [Path(entry["folder"]) for entry in burst.list_bursts(_burst_screenshots())]
+        folders = [Path(entry["folder"]) for entry in _all_bursts()]
     else:
         folders = [_burst_folder(value) for value in args.bursts]
     freed = 0.0
@@ -760,6 +774,17 @@ def _session_step(args, native, driver: session.Driver) -> int:
             if not settled:
                 print("error: the scene did not settle", file=sys.stderr)
             return 0 if settled else 1
+        if args.session_command == "measure":
+            was_foreground = native.is_foreground(found.hwnd)
+            measured, lines = session.measure(native, found, args.seconds)
+            for line in lines:
+                print(line)
+            if not measured:
+                print("error: the game did not time any frames", file=sys.stderr)
+                return 1
+            print(session.describe_window(native, found, was_foreground))
+            print(session.describe_gpu_memory(found.pid))
+            return 0
         if args.session_command == "burst":
             try:
                 folder, lines = session.capture_burst(native, found, args.frames, args.id, args.timeout)
@@ -925,15 +950,28 @@ def _add_session_steps(session_sub, *, batch: bool) -> None:
     q.set_defaults(func=cmd_session)
     q = session_sub.add_parser(
         "settle",
-        help="run /rtx settle and wait for its verdict; fails when the scene did not settle",
+        help="run /rtx dev settle and wait for its verdict; fails when the scene did not settle",
     )
     q.add_argument("--geometry", action="store_true", help="wait for the terrain only, not for a still image")
     q.add_argument("--quiet-frames", type=int, default=60, metavar="N", help="quiet frames in a row to wait for")
     q.add_argument("--timeout", type=int, default=60, metavar="SECONDS", help="how long the game waits for them")
     q.set_defaults(func=cmd_session)
     q = session_sub.add_parser(
+        "measure",
+        help="run /rtx dev measure, wait for the frame times, and print them with the game's GPU memory",
+    )
+    q.add_argument(
+        "seconds",
+        nargs="?",
+        type=int,
+        default=session.DEFAULT_MEASURE_SECONDS,
+        metavar="SECONDS",
+        help="how long to time frames for (default: %(default)s)",
+    )
+    q.set_defaults(func=cmd_session)
+    q = session_sub.add_parser(
         "burst",
-        help="run /rtx capture burst, wait until its files are written, and print its folder",
+        help="run /rtx dev capture burst, wait until its files are written, and print its folder",
     )
     q.add_argument("frames", nargs="?", type=int, metavar="FRAMES", help="frames to capture (default: the game's, 8)")
     q.add_argument("--id", type=int, metavar="ID", help="the burst's id (default: the game takes one from the clock)")
@@ -1228,7 +1266,7 @@ def build_parser() -> argparse.ArgumentParser:
         "burst",
         help="read a Remix burst capture: previews, per-pixel variation and numbers",
         description=(
-            "/rtx capture burst [frames] [id] has the runtime dump the final image and the\n"
+            "/rtx dev capture burst [frames] [id] has the runtime dump the final image and the\n"
             "screen-aligned surface inputs behind it from each of a run of consecutive\n"
             "frames, into Screenshots/burst_<id> in the game directory. analyze decodes\n"
             "that folder and writes analysis/ beside the frames: overview.png (every\n"
@@ -1318,7 +1356,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="run a file of steps in one process, which is faster than one call per step",
         description=(
             "Each line is a step written as it would follow 'session' on the command line, for\n"
-            'example: command "/rtx settle" --expect "Scene settled". Lines starting with # and\n'
+            'example: command "/rtx dev settle" --expect "Scene settled". Lines starting with # and\n'
             "blank lines are skipped, and 'sleep SECONDS' pauses. The run stops at the first step\n"
             "that fails unless --keep-going is given, and exits non-zero if any step failed."
         ),
@@ -1599,9 +1637,12 @@ def build_parser() -> argparse.ArgumentParser:
             "For a client started outside the tools, such as a loader's development client run\n"
             "from the checkout, whose game directory is the checkout's run folder. Replaces\n"
             "<game dir>/saves/<world> with the fixture's world, so every staging starts from the\n"
-            "fixture, and sets the options a scripted session needs in options.txt: no pause on\n"
-            "lost focus, no first-run accessibility screen, no tutorial. Other options are left\n"
-            "alone. It starts nothing; launch does all of this for the client it starts."
+            "fixture, and sets what a scripted session needs: no pause on lost focus, no first-run\n"
+            "accessibility screen, no tutorial, no sound, English replies, a 1280x720 window, the\n"
+            "view the tools configuration gives a launch, and no frame cap on an unfocused window.\n"
+            "Every loader's client then draws the same picture. Other options and mod settings are\n"
+            "left alone. It starts nothing; launch stages the world for the client it starts and\n"
+            "sizes the window from its configuration."
         ),
         formatter_class=HelpFormatter,
     )

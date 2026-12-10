@@ -459,9 +459,9 @@ mod reads, are in [Tuning](TUNING.md).
 
 ## Viewing A Remix Debug View
 
-In a running game, `/rtx option rtx.debugView.debugViewIdx <index>` switches to
-a debug view and `0` returns to the normal image. It lasts for the session and
-needs no restart.
+In a running game, `/rtx dev option rtx.debugView.debugViewIdx <index>` switches
+to a debug view and `0` returns to the normal image. It lasts for the session
+and needs no restart.
 
 To start in a debug view, set the override in the shell: `tools\rtx.bat launch`
 starts Prism with the shell's environment, and Prism passes it on to the game.

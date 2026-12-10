@@ -68,12 +68,15 @@ class InGameGuideCommandTest {
             "\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|//[^\\n]*|/\\*.*?\\*/", Pattern.DOTALL);
 
     /**
-     * A documented command path. Trailing groups stop at the first token that
-     * is not a bare word, so an argument placeholder such as {@code <name>} or
-     * the closing backtick of a table cell ends the path.
+     * A documented command path, three literals deep because the commands for
+     * checking the renderer sit under {@code /rtx dev} and some of those have
+     * a literal of their own. Trailing groups stop at the first token that is
+     * not a bare word, so an argument placeholder such as {@code <name>} or the
+     * closing backtick of a table cell ends the path.
      */
     private static final Pattern DOCUMENTED_COMMAND = Pattern.compile(
-            "/rtx(?:\\s+([A-Za-z][A-Za-z0-9_-]*))?(?:\\s+([A-Za-z][A-Za-z0-9_-]*))?");
+            "/rtx(?:\\s+([A-Za-z][A-Za-z0-9_-]*))?(?:\\s+([A-Za-z][A-Za-z0-9_-]*))?"
+                    + "(?:\\s+([A-Za-z][A-Za-z0-9_-]*))?");
 
     /**
      * Guidance for scripts and agents, where a command appears in prose, code
@@ -82,16 +85,18 @@ class InGameGuideCommandTest {
     private static final List<Path> GUIDANCE = List.of(
             Path.of("tools", "docs", "SESSIONS.md"),
             Path.of(".claude", "skills", "verify-in-game", "SKILL.md"),
+            Path.of(".claude", "skills", "verify-in-game", "patterns.md"),
             Path.of(".claude", "skills", "verify-in-game", "example", "steps.txt"));
 
     /**
      * A command path anywhere in a line. A literal has to end its word, so an
      * argument such as {@code rtx.debugView.debugViewIdx} or
-     * {@code framerate.unfocused} after {@code /rtx option} or
-     * {@code /rtx setting} is not taken for a subcommand.
+     * {@code framerate.unfocused} after {@code /rtx dev option} or
+     * {@code /rtx dev setting} is not taken for a subcommand.
      */
     private static final Pattern GUIDANCE_COMMAND = Pattern.compile(
-            "/rtx(?: +([A-Za-z][A-Za-z0-9_-]*)(?![A-Za-z0-9_.-]))?(?: +([A-Za-z][A-Za-z0-9_-]*)(?![A-Za-z0-9_.-]))?");
+            "/rtx(?: +([A-Za-z][A-Za-z0-9_-]*)(?![A-Za-z0-9_.-]))?(?: +([A-Za-z][A-Za-z0-9_-]*)(?![A-Za-z0-9_.-]))?"
+                    + "(?: +([A-Za-z][A-Za-z0-9_-]*)(?![A-Za-z0-9_.-]))?");
 
     @Test
     void everyDocumentedCommandIsRegistered() {
@@ -104,13 +109,9 @@ class InGameGuideCommandTest {
 
         List<String> missing = new ArrayList<>();
         for (String path : documented) {
-            String[] literals = path.split(" ");
-            if (!isFirstLevel(children, literals[0])) {
-                missing.add("/rtx " + path + ": '" + literals[0] + "' is not registered under /rtx");
-            } else if (literals.length > 1
-                    && !children.getOrDefault(literals[0], Set.of()).contains(literals[1])) {
-                missing.add("/rtx " + path + ": '" + literals[1] + "' is not registered under '"
-                        + literals[0] + "'");
+            String problem = unregistered(children, path.split(" "));
+            if (problem != null) {
+                missing.add("/rtx " + path + ": " + problem);
             }
         }
 
@@ -131,17 +132,17 @@ class InGameGuideCommandTest {
         for (Path document : GUIDANCE) {
             Matcher matcher = GUIDANCE_COMMAND.matcher(read(document));
             while (matcher.find()) {
-                String first = matcher.group(1);
-                String second = matcher.group(2);
-                if (first == null) {
+                List<String> literals = new ArrayList<>();
+                for (int group = 1; group <= matcher.groupCount() && matcher.group(group) != null; group++) {
+                    literals.add(matcher.group(group));
+                }
+                if (literals.isEmpty()) {
                     continue;
                 }
                 found++;
-                if (!isFirstLevel(children, first)) {
-                    missing.add(document + ": /rtx " + first + ": '" + first + "' is not registered under /rtx");
-                } else if (second != null && !children.getOrDefault(first, Set.of()).contains(second)) {
-                    missing.add(document + ": /rtx " + first + " " + second + ": '" + second
-                            + "' is not registered under '" + first + "'");
+                String problem = unregistered(children, literals.toArray(String[]::new));
+                if (problem != null) {
+                    missing.add(document + ": /rtx " + String.join(" ", literals) + ": " + problem);
                 }
             }
         }
@@ -153,6 +154,22 @@ class InGameGuideCommandTest {
                 "The guidance names commands the tree in " + COMMAND_SOURCES + " does not build. If a word"
                         + " after a command is prose, put the command in a code span:\n"
                         + String.join("\n", new TreeSet<>(missing)));
+    }
+
+    /**
+     * What is wrong with a path of literals below {@code /rtx}, or null when
+     * each one is registered under the one before it.
+     */
+    private static String unregistered(Map<String, Set<String>> children, String[] literals) {
+        if (!isFirstLevel(children, literals[0])) {
+            return "'" + literals[0] + "' is not registered under /rtx";
+        }
+        for (int i = 1; i < literals.length; i++) {
+            if (!children.getOrDefault(literals[i - 1], Set.of()).contains(literals[i])) {
+                return "'" + literals[i] + "' is not registered under '" + literals[i - 1] + "'";
+            }
+        }
+        return null;
     }
 
     /**
@@ -249,8 +266,8 @@ class InGameGuideCommandTest {
     }
 
     /**
-     * The first and second literal of every {@code /rtx} path in the guide's
-     * tables, as a space-separated string. Prose outside the tables is ignored:
+     * The leading literals of every {@code /rtx} path in the guide's tables,
+     * as a space-separated string. Prose outside the tables is ignored:
      * the tables are the reference, and restricting to them is what makes the
      * emptiness check above meaningful.
      */

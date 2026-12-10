@@ -1,10 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+
 import pytest
 
 from rtx_tools import cli, game_dir, scratch_world
-from rtx_tools.benchmark import util
+from rtx_tools.benchmark import runner, util
 
 pytestmark = pytest.mark.usefixtures("isolated_tools_config")
 
@@ -30,19 +32,103 @@ def test_a_new_options_file_starts_with_the_data_version_and_the_session_options
     assert _options(path) == {"version": "3955", **game_dir.SESSION_OPTIONS}
 
 
+def test_a_staged_game_is_silent_and_opens_one_window_size_whatever_it_had(tmp_path):
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "options.txt").write_text(
+        "version:3955\nsoundCategory_master:1.0\nsoundCategory_music:0.4\noverrideWidth:0\noverrideHeight:0\n"
+        "fullscreen:true\n",
+        encoding="utf-8",
+    )
+
+    options = _options(game_dir.write_session_options(run, 3955))
+
+    assert options["soundCategory_master"] == "0.0" and options["soundCategory_music"] == "0.4"
+    assert (options["overrideWidth"], options["overrideHeight"]) == ("1280", "720")
+    assert options["fullscreen"] == "false"
+
+
 def test_existing_options_keep_everything_but_the_session_options(tmp_path):
     run = tmp_path / "run"
     run.mkdir()
     (run / "options.txt").write_text(
-        "version:3955\nfov:0.5\npauseOnLostFocus:true\nlang:en_gb\nonboardAccessibility:true\n", encoding="utf-8"
+        "version:3955\nchatScale:0.5\npauseOnLostFocus:true\nkey_key.attack:key.keyboard.k\n"
+        "onboardAccessibility:true\n",
+        encoding="utf-8",
     )
 
     path = game_dir.write_session_options(run, 9999)
 
     options = _options(path)
-    assert options["version"] == "3955" and options["fov"] == "0.5" and options["lang"] == "en_gb"
+    assert options["version"] == "3955" and options["chatScale"] == "0.5"
+    assert options["key_key.attack"] == "key.keyboard.k"
     assert options["pauseOnLostFocus"] == "false" and options["onboardAccessibility"] == "false"
     assert path.read_text(encoding="utf-8").count("pauseOnLostFocus") == 1
+
+
+def test_a_staged_game_draws_the_configured_view_in_english_whatever_it_had(worlds, tmp_path):
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "options.txt").write_text(
+        'version:3955\nlang:de_de\nrenderDistance:6\ngraphicsMode:0\nfov:0.0\nbobView:true\nrenderClouds:"false"\n'
+        "maxFps:60\nenableVsync:true\n",
+        encoding="utf-8",
+    )
+
+    game_dir.stage_world("scratch", run)
+
+    options = _options(run / "options.txt")
+    # The shipped tools configuration: 32 chunks, Fancy, 90 degrees, no frame cap.
+    assert options["lang"] == "en_us"
+    assert (options["renderDistance"], options["simulationDistance"], options["graphicsMode"]) == ("32", "12", "1")
+    assert options["fov"] == runner.minecraft_fov_option_value(90)
+    assert (options["maxFps"], options["enableVsync"]) == ("260", "false")
+    assert (options["bobView"], options["renderClouds"]) == ("false", '"true"')
+
+
+def test_staging_lifts_the_unfocused_frame_cap_and_keeps_other_mod_settings(worlds, tmp_path):
+    run = tmp_path / "run"
+    settings = run / "config" / runner.RTX_SETTINGS_FILE
+    settings.parent.mkdir(parents=True)
+    settings.write_text(
+        json.dumps(
+            {"version": runner.RTX_SETTINGS_VERSION, "settings": {"framerate.unfocused": 10, "sky.sunIntensity": 3}}
+        ),
+        encoding="utf-8",
+    )
+
+    game_dir.stage_world("scratch", run)
+
+    written = json.loads(settings.read_text(encoding="utf-8"))["settings"]
+    assert written["framerate.unfocused"] == 260 and written["sky.sunIntensity"] == 3
+    # What the shipped tools configuration pins for a launch is pinned here too.
+    assert written["light.reach"] == 192
+
+
+def test_staging_sizes_the_window_forge_and_neoforge_open_themselves(worlds, tmp_path):
+    run = tmp_path / "run"
+    loader_file = run / "config" / "fml.toml"
+
+    game_dir.stage_world("scratch", run)
+
+    assert loader_file.read_text(encoding="utf-8").splitlines() == [
+        "earlyWindowWidth = 1280",
+        "earlyWindowHeight = 720",
+        "earlyWindowMaximized = false",
+    ]
+
+    loader_file.write_text(
+        "#Early window height\nearlyWindowHeight = 480\nversionCheck = true\nearlyWindowWidth = 854\n", encoding="utf-8"
+    )
+    game_dir.stage_world("scratch", run)
+
+    assert loader_file.read_text(encoding="utf-8").splitlines() == [
+        "earlyWindowMaximized = false",
+        "#Early window height",
+        "earlyWindowHeight = 720",
+        "versionCheck = true",
+        "earlyWindowWidth = 1280",
+    ]
 
 
 def test_staging_replaces_the_save_with_the_fixture_s_world(worlds, tmp_path):

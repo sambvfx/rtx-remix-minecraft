@@ -12,7 +12,9 @@ its own command results. A command sent while a screen is open can be swallowed,
 log lines that followed it and whether the expected one arrived, rather than assuming the input landed.
 
 An unfocused game window renders at the mod's background frame rate (10 FPS by default), so anything counted in
-frames takes longer while the desktop is in use. `status` reports whether the window is in the foreground.
+frames takes longer while the desktop is in use. `status` reports whether the window is in the foreground, and
+the other facts about the machine that change what a capture or a timing means: the size the game draws at, the
+resource packs it loaded, the GPU memory it holds, and any other game client that shares the GPU.
 """
 
 from __future__ import annotations
@@ -24,11 +26,20 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import gpu_memory
 from ._diag_win32 import Win32
 from .benchmark import runner, util
 
 GLFW_WINDOW_CLASS = "GLFW30"
 JOINED = re.compile(r"joined the game")
+# A client that joins someone else's server logs no join line of its own: the server announces a player to the
+# ones already there. It does log the connection, and then the advancements a server sends a player on arrival.
+_CONNECTING = re.compile(r"Connecting to \S+, \d+")
+_ADVANCEMENTS = re.compile(r"Loaded \d+ advancements")
+# How the runtime's log names the graphics preset it chose for the GPU, and how the mod's log names one a launch
+# asked for instead.
+_AUTOMATIC_PRESET = re.compile(r"setting default graphics settings to (\w+)")
+_LAUNCH_PRESET = re.compile(r"Remix graphics preset '([^']+)' applied for this session")
 # What the integrated server logs when the pause menu opens in a single-player world.
 PAUSED = re.compile(r"Saving and pausing game")
 # A line only a chat command leaves: its reply in chat, or the server's record of an operator command, which ends
@@ -37,12 +48,14 @@ LANDED = re.compile(r"\[CHAT\]|\[[^\[\]:]+: [^\[\]]*\]\s*$", re.MULTILINE)
 # A command that always answers in chat and changes nothing.
 READY_PROBE = "/rtx camera"
 # How a log line starts: the time, then the thread and the level.
-# The mod's replies to /rtx settle and /rtx capture burst.
+# The mod's replies to /rtx dev settle, /rtx dev measure and /rtx dev capture burst.
 SETTLE_REPLY = re.compile(r"Scene (NOT )?settled")
+MEASURE_REPLY = re.compile(r"Measured [\d.]+ s|Frames NOT measured")
+DEFAULT_MEASURE_SECONDS = 10
 BURST_STARTED = re.compile(r"Burst capture (\d+): (\d+) frames")
 _BURST_REPLY = re.compile(BURST_STARTED.pattern + "|Burst capture did NOT start")
 DEFAULT_BURST_FRAMES = 8  # what the game captures when no count is given
-_LOG_PREFIX = re.compile(r"^\[\d\d:\d\d:\d\d\] \[[^\]]*/([A-Z]+)\]")
+_LOG_PREFIX = re.compile(r"^\[(?:\w+ )?\d\d:\d\d:\d\d(?:\.\d+)?\] \[[^\]]*/([A-Z]+)\]")
 _CHAT = "[CHAT] "
 _OPERATOR_RECORD = re.compile(r"\[[^\[\]:]+: [^\[\]]*\]\s*$")
 
@@ -67,6 +80,9 @@ _NAMED_KEYS = {
     "DOWN": 0x28,
     "SLASH": 0xBF,
 }
+# What the game logs each time it loads its resources, at startup and on every reload: the packs, lowest first.
+_RESOURCE_RELOAD = re.compile(r"Reloading ResourceManager: (.*)$", re.MULTILINE)
+_FILE_PACK = "file/"
 _GAME_DIR_ARGUMENT = re.compile(r'--gameDir[= ]+(?:"([^"]+)"|(\S+))')
 _WORLD_ARGUMENT = re.compile(r'--quickPlaySingleplayer[= ]+(?:"([^"]+)"|(\S+))')
 
@@ -251,6 +267,33 @@ def wait_for_log(
         sleep(0.05)
 
 
+def joined_line(log: str) -> str | None:
+    """The first log line that shows the player in a world, or None.
+
+    In a single-player world that is the integrated server's join line. On someone else's server it is the
+    advancements the client loads after connecting, since the client's own join is announced only to the others.
+    """
+    connecting = False
+    for line in log.splitlines():
+        if JOINED.search(line):
+            return line.strip()
+        if _CONNECTING.search(line):
+            connecting = True
+        elif connecting and _ADVANCEMENTS.search(line):
+            return line.strip()
+    return None
+
+
+def wait_for_join(native: Win32, client: Client, timeout: float) -> str | None:
+    """The line that shows the player in a world, or None when the time runs out or the game exits."""
+    deadline = time.monotonic() + timeout
+    while True:
+        line = joined_line(read_log(client))
+        if line is not None or time.monotonic() >= deadline or native.has_exited(client.pid):
+            return line
+        time.sleep(0.05)
+
+
 def wait_joined(native: Win32, timeout: float, game_dir: Path | None = None, answer_wait: float = 2.0) -> Client:
     """Waits for the checkout's client to show its window, for the player to join a world, and for the game
     to answer a command.
@@ -266,7 +309,7 @@ def wait_joined(native: Win32, timeout: float, game_dir: Path | None = None, ans
             raise SessionError(f"No client window from this checkout appeared within {timeout:.0f} s.")
         time.sleep(1.0)
         client = find_client(native, game_dir)
-    if wait_for_log(native, client, JOINED, max(1.0, deadline - time.monotonic())) is None:
+    if wait_for_join(native, client, max(1.0, deadline - time.monotonic())) is None:
         raise SessionError(f"The client (PID {client.pid}) did not join a world within {timeout:.0f} s.")
     while True:
         typed_at = log_size(client)
@@ -367,14 +410,49 @@ def send_command(
 def settle(
     native: Win32, client: Client, quiet_frames: int = 60, timeout: int = 60, geometry: bool = False
 ) -> tuple[bool, list[str]]:
-    """Runs `/rtx settle` and waits for its verdict: whether the scene settled, and what the game answered.
+    """Runs `/rtx dev settle` and waits for its verdict: whether the scene settled, and what the game answered.
 
     The game's own wait ends after `timeout` seconds, so this one allows a little longer and never retypes.
     `geometry` waits for the terrain alone, not for the image to stop changing.
     """
-    command = f"/rtx settle {'geometry ' if geometry else ''}{quiet_frames} {timeout}"
+    command = f"/rtx dev settle {'geometry ' if geometry else ''}{quiet_frames} {timeout}"
     result = send_command(native, client, command, SETTLE_REPLY, timeout=timeout + 15.0, tries=1)
     return result.ok and "NOT settled" not in (result.matched or ""), replies(result.lines)
+
+
+def measure(native: Win32, client: Client, seconds: int = DEFAULT_MEASURE_SECONDS) -> tuple[bool, list[str]]:
+    """Runs `/rtx dev measure` and waits for its result: whether frames were timed, and what the game answered.
+
+    The game replies once the span has passed, so this waits a little longer than that and never retypes.
+    """
+    result = send_command(native, client, f"/rtx dev measure {seconds}", MEASURE_REPLY, timeout=seconds + 30.0, tries=1)
+    return result.ok and "NOT measured" not in (result.matched or ""), replies(result.lines)
+
+
+def describe_window(native: Win32, client: Client, was_foreground: bool) -> str:
+    """One line with the size the game draws at and whether its window had the foreground for a measurement.
+
+    Only Windows knows which window is in the foreground. The game counts its window as active whenever it is
+    the active one of its own thread, which a window that opened behind another still is.
+    """
+    width, height = native.client_size(client.hwnd)
+    is_foreground = native.is_foreground(client.hwnd)
+    if was_foreground and is_foreground:
+        where = "in the foreground"
+    elif not was_foreground and not is_foreground:
+        where = "NOT in the foreground"
+    else:
+        where = "in the foreground for only part of the measurement"
+    return f"Window: {width}x{height}, {where}"
+
+
+def describe_gpu_memory(pid: int) -> str:
+    """One line with the dedicated GPU memory a process holds and what the whole machine has in use."""
+    held = gpu_memory.mebibytes(gpu_memory.process_dedicated_bytes(pid))
+    everyone = gpu_memory.mebibytes(gpu_memory.machine_dedicated_bytes())
+    if held is None:
+        return "GPU memory: no reading for the game"
+    return f"GPU memory: {held} MiB held by the game" + ("" if everyone is None else f", {everyone} MiB in use by all")
 
 
 def capture_burst(
@@ -391,7 +469,7 @@ def capture_burst(
     after the reply is incomplete. Without an id the game takes one from the clock; the reply names it either way.
     The folder is None when the game refused, for example an id it used last or a runtime without bursts.
     """
-    words = ["/rtx capture burst"]
+    words = ["/rtx dev capture burst"]
     if frames is not None or burst_id is not None:
         words.append(str(DEFAULT_BURST_FRAMES if frames is None else frames))
     if burst_id is not None:
@@ -449,7 +527,69 @@ def close(native: Win32, client: Client, timeout: float = 120.0) -> bool:
     return False
 
 
+def resource_packs(log: str) -> list[str] | None:
+    """The packs from the resource-pack folder that the game last loaded, lowest first; None before any load.
+
+    The game also lists its own resources and one pack per mod, which are the same on every launch of a build.
+    What differs between two sessions is what the player enabled, and that is what a capture depends on.
+    """
+    reloads = _RESOURCE_RELOAD.findall(log)
+    if not reloads:
+        return None
+    names = [name.strip() for name in reloads[-1].split(",")]
+    return [name[len(_FILE_PACK) :] for name in names if name.startswith(_FILE_PACK)]
+
+
+def other_clients(
+    native: Win32,
+    client: Client,
+    command_lines: Callable[[], list[tuple[int, str]]] = runner.java_process_command_lines,
+) -> list[dict]:
+    """Game windows that belong to other Java processes, from any checkout or launcher.
+
+    A second client shares the GPU, so frame times and GPU memory read while one is up describe both.
+    """
+    windows = [
+        window
+        for window in native.visible_windows()
+        if window.pid != client.pid and native.window_class(window.hwnd) == GLFW_WINDOW_CLASS
+    ]
+    windows = [window for window in windows if (found := native.process(window.pid)) is not None and found.is_java]
+    if not windows:
+        return []
+    lines = dict(command_lines())
+    others = []
+    for window in windows:
+        game_dir = _GAME_DIR_ARGUMENT.search(lines.get(window.pid, ""))
+        others.append(
+            {
+                "pid": window.pid,
+                "title": window.title,
+                "gameDir": game_dir and (game_dir.group(1) or game_dir.group(2)),
+            }
+        )
+    return others
+
+
+def graphics_preset_at_start(client: Client, log: str) -> str | None:
+    """The graphics preset the game started with, as the logs name it, or None when neither log says.
+
+    The runtime picks one for the GPU unless a launch names one, so two machines can draw the same scene at
+    different quality. A preset chosen later in the settings screen is not logged; `/rtx dev option
+    rtx.graphicsPreset` reads the current one.
+    """
+    if asked := _LAUNCH_PRESET.search(log):
+        return f"{asked.group(1)} (named at launch)"
+    try:
+        runtime_log = (client.game_dir / "rtx-remix" / "logs" / "remix-dxvk.log").read_text("utf-8", "replace")
+    except OSError:
+        return None
+    chosen = _AUTOMATIC_PRESET.search(runtime_log)
+    return f"{chosen.group(1)} (chosen for the GPU)" if chosen else None
+
+
 def status(native: Win32, client: Client) -> dict:
+    log = read_log(client)
     return {
         "pid": client.pid,
         "window": client.hwnd,
@@ -457,7 +597,13 @@ def status(native: Win32, client: Client) -> dict:
         "gameDir": str(client.game_dir),
         "world": client.world,
         "log": str(client.log),
-        "joined": bool(JOINED.search(read_log(client))),
+        "joined": joined_line(log) is not None,
         "foreground": native.is_foreground(client.hwnd),
         "responding": native.responding(client.hwnd),
+        "windowSize": list(native.client_size(client.hwnd)),
+        "graphicsPresetAtStart": graphics_preset_at_start(client, log),
+        "resourcePacks": resource_packs(log),
+        "gpuMemoryMiB": gpu_memory.mebibytes(gpu_memory.process_dedicated_bytes(client.pid)),
+        "gpuMemoryAllProcessesMiB": gpu_memory.mebibytes(gpu_memory.machine_dedicated_bytes()),
+        "otherClients": other_clients(native, client),
     }

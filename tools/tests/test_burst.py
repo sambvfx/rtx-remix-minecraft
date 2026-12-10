@@ -288,6 +288,7 @@ def test_bursts_are_listed_with_their_size_and_removed_by_id(tmp_path, monkeypat
     _write_burst(screenshots / "burst_8")
     (screenshots / "2026-01-01_00.00.00.png").write_bytes(b"not a burst")
     monkeypatch.setattr(util, "RUN_DIR", game_dir)
+    monkeypatch.setattr(util, "PROJECT_DIR", tmp_path / "checkout")
     monkeypatch.setattr(cli.client, "active", lambda: None)
     monkeypatch.setattr(cli.session, "find_client", lambda native: None)
     assert cli.main(["burst", "analyze", "7"]) == 0
@@ -324,6 +325,7 @@ def test_a_bare_id_names_a_burst_in_the_game_directory(tmp_path, monkeypatch, ca
     game_dir = tmp_path / "game"
     _write_burst(game_dir / "Screenshots" / "burst_7")
     monkeypatch.setattr(util, "RUN_DIR", game_dir)
+    monkeypatch.setattr(util, "PROJECT_DIR", tmp_path / "checkout")
     monkeypatch.setattr(cli.client, "active", lambda: None)
     monkeypatch.setattr(cli.session, "find_client", lambda native: None)
 
@@ -331,6 +333,26 @@ def test_a_bare_id_names_a_burst_in_the_game_directory(tmp_path, monkeypatch, ca
     assert (game_dir / "Screenshots" / "burst_7" / "analysis" / "summary.json").exists()
     assert cli.main(["burst", "compare", "burst_7", "7", "--out", str(tmp_path / "out")]) == 0
     assert "burst_7 -> burst_7" in capsys.readouterr().out
+
+
+def test_a_burst_is_found_by_id_after_the_game_that_took_it_has_closed(tmp_path, monkeypatch, capsys):
+    from rtx_tools import cli
+    from rtx_tools.benchmark import util
+
+    # No client is running, and the burst is where a development client writes, not where the launcher's does.
+    checkout = tmp_path / "checkout"
+    _write_burst(checkout / "run" / "Screenshots" / "burst_7")
+    _write_burst(tmp_path / "launcher" / "Screenshots" / "burst_3")
+    monkeypatch.setattr(util, "RUN_DIR", tmp_path / "launcher")
+    monkeypatch.setattr(util, "PROJECT_DIR", checkout)
+    monkeypatch.setattr(cli.client, "active", lambda: None)
+    monkeypatch.setattr(cli.session, "find_client", lambda native: None)
+
+    assert cli.main(["burst", "list"]) == 0
+    assert "2 bursts" in capsys.readouterr().out
+    assert cli.main(["burst", "remove", "7"]) == 0
+    assert not (checkout / "run" / "Screenshots" / "burst_7").exists()
+    assert (tmp_path / "launcher" / "Screenshots" / "burst_3").exists()
 
 
 def test_a_region_limits_the_numbers_to_that_part_of_every_channel(tmp_path, capsys):

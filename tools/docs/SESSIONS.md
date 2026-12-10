@@ -25,7 +25,29 @@ tools\rtx.bat world stage <world> --game-dir run
 
 It replaces `<game dir>/saves/<world>` with the fixture's world and sets
 `options.txt` so that the first-run accessibility screen does not sit in front
-of the world and an unfocused window does not open the pause menu.
+of the world and an unfocused window does not open the pause menu. It also
+sets what would otherwise differ between one session and the next, so that
+every loader and every checkout gives the same picture and comparable frame
+times:
+
+| Set | To | Why |
+|---|---|---|
+| Sound | Off | A session runs on a desk someone is using |
+| Window | 1280x720, not fullscreen | Captures and frame times scale with the size |
+| Language | English (US) | `--expect` matches the game's replies by their text |
+| Render and simulation distance, graphics mode, field of view, frame cap, vsync | The `render` values of the tools configuration | The view `launch` gives |
+| View bobbing and field-of-view effects | Off | They move the view with the player's speed |
+| Interface scale, brightness, particles, clouds, smooth lighting, entity distance, mipmaps, biome blend | Scale 2 and the game's defaults | A game folder keeps whatever its last user chose |
+| Realms notifications | Off | The title screen would call the Realms service |
+| The mod's background frame rate | Unlimited | An unfocused window otherwise draws 10 frames a second |
+
+The last goes into the mod's settings file, `config/rtxremix.json`, with the
+mod settings the tools configuration pins. The window size also goes into
+`config/fml.toml`: Forge and NeoForge open the window themselves, before the
+game reads `options.txt`, and a new game folder would open at 854x480 on those
+two whatever the options ask for. Each staging sets all of these again
+and leaves every other option and setting alone. The graphics preset is not
+set: the runtime picks one for the GPU, and `status` reports which.
 
 ## How It Reaches The Game
 
@@ -49,8 +71,9 @@ Minecraft records every chat line there, and the mod logs the result of its own
 tools\rtx.bat session wait
 tools\rtx.bat session status
 tools\rtx.bat session command "/rtx status"
-tools\rtx.bat session command "/rtx camera hold" --expect "Camera held"
+tools\rtx.bat session command "/rtx dev camera hold" --expect "Camera held"
 tools\rtx.bat session settle
+tools\rtx.bat session measure 10
 tools\rtx.bat session burst 12
 tools\rtx.bat session key F2
 tools\rtx.bat session screenshot
@@ -61,10 +84,11 @@ tools\rtx.bat session run steps.txt
 | Command | What it does |
 |---|---|
 | `wait` | Waits for the client's window, for the player to join a world, and for the game to answer a command, then prints `status` |
-| `status` | Prints the PID, window, game directory, log path, the world the game was started into, and whether the player has joined, the window is in the foreground, and it is responding |
+| `status` | Prints the PID, window, game directory, log path, the world the game was started into, and whether the player has joined, the window is in the foreground, and it is responding. Then what the machine is doing: the size the game draws at, the resource packs it last loaded from its pack folder, the dedicated GPU memory it holds and the whole machine has in use, and any other game client that is up |
 | `command "<chat line>"` | Types the line into chat and prints what the game answered |
-| `settle` | Runs `/rtx settle`, waits for its verdict and prints it; fails when the scene did not settle. `--geometry` leaves the image out of the wait |
-| `burst [frames]` | Runs `/rtx capture burst`, waits until the runtime has written every file, and prints the burst's folder. `--id <n>` names the burst |
+| `settle` | Runs `/rtx dev settle`, waits for its verdict and prints it; fails when the scene did not settle. `--geometry` leaves the image out of the wait |
+| `measure [seconds]` | Runs `/rtx dev measure`, waits for the frame times and prints them, then the window's size and whether it had the foreground, and the game's GPU memory |
+| `burst [frames]` | Runs `/rtx dev capture burst`, waits until the runtime has written every file, and prints the burst's folder. `--id <n>` names the burst |
 | `key <name>...` | Presses keys: a letter, a digit, `F1` to `F24`, or a name such as `ESC`, `ENTER`, `TAB`. Names joined by `+` hold all but the last, as in `F3+T` |
 | `screenshot` | Clears chat, presses `F2` and prints the path of the PNG the game wrote. `--keep-chat` leaves chat alone |
 | `close` | Closes the window as its close button does and waits for the game to exit |
@@ -83,23 +107,30 @@ line that matches and exits non-zero if none arrives. Give the expected reply
 whenever you know it: it is both faster and a real check that the command
 landed. Expect the reply that means success.
 
-`settle` and `burst` are the two commands whose replies need more than a match.
-`/rtx settle` answers `Scene settled ...` or `Scene NOT settled ...` after as
-long as its own timeout, and `settle` waits that long and fails on the second.
-`/rtx capture burst` answers when the burst starts, and `burst` waits until
-its files are complete before printing the folder.
+`settle`, `measure` and `burst` are the commands whose replies need more than a
+match. `/rtx dev settle` answers `Scene settled ...` or `Scene NOT settled ...`
+after as long as its own timeout, and `settle` waits that long and fails on the
+second. `/rtx dev measure` answers once its span has passed, and `measure` adds
+what only the desktop knows. `/rtx dev capture burst` answers when the burst
+starts, and `burst` waits until its files are complete before printing the
+folder.
 
 What the commands a session uses most answer, for `--expect`:
 
 | Command | Answer |
 |---|---|
-| `/rtx option <key>` | `Remix option <key> = <value>` |
-| `/rtx option <key> <value>` | `Remix option <key> set to <value>`, or `... NOT set: <why>` |
-| `/rtx setting <id>` | `Setting <id> = <value> (default <d>, range <a> to <b>)` |
-| `/rtx setting <id> <value>` | The same line ending `, for this session`, or `Setting NOT changed: <why>` |
-| `/rtx camera hold ...` | `Camera held at <x> <y> <z> yaw <yaw> pitch <pitch>` |
-| `/rtx camera release` | `Camera released`, or `Camera is not held.` |
+| `/rtx dev option <key>` | `Remix option <key> = <value>` |
+| `/rtx dev option <key> <value>` | `Remix option <key> set to <value>`, or `... NOT set: <why>` |
+| `/rtx dev setting <id>` | `Setting <id> = <value> (default <d>, range <a> to <b>)` |
+| `/rtx dev setting <id> <value>` | The same line ending `, for this session`, or `Setting NOT changed: <why>` |
+| `/rtx dev camera hold ...` | `Camera held at <x> <y> <z> yaw <yaw> pitch <pitch>` |
+| `/rtx dev camera release` | `Camera released`, or `Camera is not held.` |
 | `/rtx camera` | `Camera: idle`, with ` \| held at ...` while a pose is held |
+| `/rtx dev camera project <x> <y> <z>` | `Projects to <u>, <v> of the image, <d> blocks in front of the camera`, with `, which is outside it` after `image` when it is; or `Does NOT project: the position is behind the camera` |
+| `/rtx dev camera project <x1> <y1> <z1> <x2> <y2> <z2>` | `Box covers region <l>,<t>,<r>,<b> of the image, <near> to <far> blocks away`, or `Box does NOT project: none of it is in the image` |
+| `/rtx dev probe [<u> <v>]` | `Probe at <u>, <v>: block <state> at <x> <y> <z>, <side> face, <d> blocks away`, or `... entity <type> (id <n>) at ...`, or `... nothing within 256 blocks`, then indented lines of detail |
+| `/rtx dev measure [seconds]` | `Frame measurement started: <n> s`, then `Measured <s> s: <n> frames, mean <ms> ms (<fps> fps), median ..., 99th percentile ..., longest ...` |
+| `/rtx status` | Several lines; `Remix Handles: <n> meshes, <n> instances, <n> textures, <n> materials, <n> lights` is one |
 | `/function <name>` | `Running function <name>` |
 
 A runtime option takes a frame or two to resolve, so a read straight after a
@@ -114,8 +145,8 @@ character, so a regular expression is written without doubling.
 
 ```text
 # Hold a pose, wait for the scene and the image to stop changing, and take a picture.
-command "/rtx setting framerate.unfocused max" --expect "Setting framerate.unfocused"
-command "/rtx camera hold 8.5 64 2.5 0 6" --expect "Camera held"
+command "/rtx dev setting framerate.unfocused max" --expect "Setting framerate.unfocused"
+command "/rtx dev camera hold 8.5 64 2.5 0 6" --expect "Camera held"
 settle
 screenshot
 ```
@@ -125,13 +156,93 @@ each step with its result and time, and exits non-zero if any step failed. One
 process finds the client once, so a step costs about a second where a separate
 `session` call costs about two.
 
+## In-Game Commands
+
+The mod's commands for checking the renderer sit under `/rtx dev`, away from
+the ones a player uses: someone completing `/rtx` in chat to see what the mod
+offers meets one entry for all of them. They are typed in chat like any other,
+by hand or through `session command`.
+
+| Command | What it does |
+|---|---|
+| `/rtx dev camera hold` | Keep the camera where it is now, against gravity, knockback and the mouse, until released |
+| `/rtx dev camera hold <x> <y> <z> <yaw> <pitch>` | Move to that pose and keep the camera there. Releasing it leaves you at that pose |
+| `/rtx dev camera release` | Stop holding the camera |
+| `/rtx dev camera project <x> <y> <z>` | Say where a world position falls in the picture, as fractions from its top left |
+| `/rtx dev camera project <x1> <y1> <z1> <x2> <y2> <z2>` | Say which part of the picture a box with those two corners covers |
+| `/rtx dev settle` | Reply once the scene has stopped changing: terrain idle, no long frames and a still image for 60 frames in a row, or say what was still busy after 60 seconds |
+| `/rtx dev settle <quietFrames> <timeoutSeconds>` | The same, with your own frame count and time limit |
+| `/rtx dev settle geometry` | The same without waiting for the image, in half a second where the full wait takes seven or more. It takes the same two numbers |
+| `/rtx dev measure` | Time the frames of the next 10 seconds and reply with the mean, median, 99th percentile and longest frame time |
+| `/rtx dev measure <seconds>` | The same over your own span, up to 600 seconds |
+| `/rtx dev probe` | Name the block or entity at the centre of the picture, with its position, light, textures and the part of the picture it covers |
+| `/rtx dev probe <u> <v>` | The same at another point, as fractions from the top left |
+| `/rtx dev setting` | List the mod's settings by id, with each value, default and range |
+| `/rtx dev setting <id>` | Show one setting |
+| `/rtx dev setting <id> <value>` | Change one setting for this session without saving it. `default`, `min` and `max` work as values |
+| `/rtx dev option <key>` | Show an RTX Remix runtime option by its full name |
+| `/rtx dev option <key> <value>` | Set a runtime option for this session |
+| `/rtx dev capture burst` | Have the runtime save the final image and the surface inputs behind it for 8 frames in a row |
+| `/rtx dev capture burst <frames> <id>` | The same for up to 120 frames, into a folder named after `id` |
+
+A hold ends when a camera path is armed, played or sought, and when the player
+leaves the world. `/rtx dev setting` takes the ids of the RTX Remix Settings
+screen, and `/rtx dev option` reaches every option of the RTX Remix runtime, so
+`/rtx dev option rtx.debugView.debugViewIdx 277` shows a debug view and `0`
+turns it off again. A burst is written to `Screenshots\burst_<id>\` in the
+game folder and needs a runtime that supports it; the command says so when it
+does not.
+
 ## Things To Know
 
 **An unfocused window is slow by default.** The mod caps an unfocused window at
 10 FPS, so anything counted in frames takes twelve times longer behind other
-work. `/rtx setting framerate.unfocused max` lifts the cap for the session, and
-`render.modSettings` in the tools configuration pins it for every launch.
-`status` reports whether the window is in the foreground.
+work. `world stage` lifts the cap for the client that starts from the staged
+game folder. For a launched client, `/rtx dev setting framerate.unfocused max`
+lifts it for the session, and `render.modSettings` in the tools configuration
+pins it for every launch. `status` reports whether the window is in the
+foreground.
+
+**The foreground matters even with the cap lifted, and the game cannot see
+it.** A game that is not the desktop's foreground window has measured about
+half as fast again per frame as the same game in front. The game only knows
+whether its window is the active one of its own thread, and a window that
+opened behind another still is, so `/rtx dev measure` is silent about it;
+`session measure` and `status` ask Windows. Compare timings taken in the same
+state, or alternate what you compare inside one session.
+
+**What else the machine is doing is part of every number.** `status` lists the
+resource packs the game last loaded from its pack folder, because a capture
+with a pack and one without are different scenes and nothing in a picture says
+which it was; `[]` means none, and a development client's game folder has none
+unless one was put there. It gives the size the game draws at, since every
+capture and timing scales with it, and as `graphicsPresetAtStart` the graphics
+preset the game started with: the one the runtime chose for the GPU, or one
+the launch named. Two machines can draw one scene at different presets, and a
+preset changed later in the settings screen is not in it;
+`/rtx dev option rtx.graphicsPreset` reads the current one. Its two GPU memory readings are the
+dedicated memory the game holds and what every process holds together, from
+the counters Task Manager shows, and `otherClients` lists any other game
+window on the machine, which shares the GPU with yours.
+
+**Where a thing is in the picture.** `/rtx dev camera project` turns a world
+position into fractions of the image, and a box given by two corners into the
+region it covers, written as `--region` takes it. `/rtx dev probe` goes the
+other way: it names the block or entity under a point of the image, the centre
+by default, with the block's state, the light in front of the face it hit, the
+textures on that face, whether the mod has a light rule for it, and its box's
+region. Both read the game's world, not the picture. A projected box is where
+the thing would be with nothing in front of it, and its region is the rectangle
+around a box seen in perspective, so its corners hold some background: removing
+one block changed 88% of that block's projected region and 97% of the changed
+pixels lay inside it. A probe stops at the first block outline, fluid or entity
+box, so it stops at glass and never finds a particle, a cloud or the hand.
+
+**Counts that should come back down.** `/rtx status` reports how many meshes,
+instances, textures, materials and lights the mod holds in the runtime. Read
+them, and the GPU memory in `status`, before and after something that ought
+to be a round trip: a resource reload, leaving and rejoining a world, a block
+placed and removed.
 
 **A settle waits for the picture, not only the terrain.** A path-traced image
 goes on changing after the geometry is in place, and a capture taken meanwhile
@@ -167,6 +278,11 @@ it only once the client's window exists, so an old "joined the game" line is
 not mistaken for the new one. Minecraft also starts a new `latest.log` at
 midnight.
 
+**A server does not tell a client that it joined.** The "joined the game" line
+is the integrated server's in a single-player world; on someone else's server
+it goes to the players already there. `wait` and `status` take the advancements
+a client loads after connecting as its join.
+
 **The join line comes before the game can take a command.** The world-loading
 screen stays up for up to six seconds after it, longer behind other windows,
 and swallows chat. `wait` types `/rtx camera` until the game answers, so the
@@ -201,8 +317,13 @@ day; `/gamerule doDaylightCycle false` keeps it there in a world that allows
 commands.
 
 **Chat accepts at most 256 characters**, and the in-game commands a session
-sends are the ones in the [In-Game Guide](../../docs/IN_GAME_GUIDE.md) plus
-vanilla's, which need a world that allows commands.
+sends are the ones above, the player's in the
+[In-Game Guide](../../docs/IN_GAME_GUIDE.md), and vanilla's, which need a world
+that allows commands.
+
+**A burst is found by its id after the game has closed.** `burst analyze`,
+`compare`, `list` and `remove` look where the running client writes, then in
+the launcher's game folder and a development client's.
 
 **A world to build a scene in.** `tools\rtx.bat world new <name>` writes a
 flat, empty world that allows commands and holds still, with a `scene:build`
@@ -215,8 +336,9 @@ as a path under the Git folder, which the game would take for a chat message.
 `MSYS_NO_PATHCONV=1`, or put the commands in a steps file, which no shell
 touches.
 
-**A released camera stays where it was held.** `/rtx camera release` only stops
-holding; it does not return the player to where they stood before the hold.
+**A released camera stays where it was held.** `/rtx dev camera release` only
+stops holding; it does not return the player to where they stood before the
+hold.
 
 **When a program starts the tools, give them their own standard input.**
 Started from a program that shares its input with other processes, `rtx.bat`
@@ -226,8 +348,8 @@ that. A shell started by hand does not need it.
 
 ## Reading A Burst
 
-`/rtx capture burst [frames] [id]` has the Remix runtime dump, for each of a run
-of consecutive frames, the final image and the screen-aligned surface inputs
+`/rtx dev capture burst [frames] [id]` has the Remix runtime dump, for each of a
+run of consecutive frames, the final image and the screen-aligned surface inputs
 behind it into `Screenshots/burst_<id>/` in the game directory. Every image of
 one frame comes from that same frame. It needs a runtime that has the
 `rtx.burstCapture` options; the command says so when it does not.
@@ -323,7 +445,7 @@ Reading the result:
   burst at 120 frames.
 
 One debug view can ride along: set it with
-`/rtx option rtx.debugView.debugViewIdx <index>` before the burst and it is
+`/rtx dev option rtx.debugView.debugViewIdx <index>` before the burst and it is
 dumped as `debugView` beside the final image of the same frame.
 
 The PNG files `analyze` and `compare` write are ordinary images. For a
@@ -398,7 +520,7 @@ whose sizes differ, are listed as skipped.
 
 ## Related
 
-- [In-Game Guide](../../docs/IN_GAME_GUIDE.md) for the `/rtx` commands.
+- [In-Game Guide](../../docs/IN_GAME_GUIDE.md) for the `/rtx` commands a player uses.
 - [Rendering Diagnostics](../../docs/RENDERING_DIAGNOSTICS.md) for what a
   symptom usually means.
 - [Benchmarking](BENCHMARKING.md) for frame-exact captures along a camera path.

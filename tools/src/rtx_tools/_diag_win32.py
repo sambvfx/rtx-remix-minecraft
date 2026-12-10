@@ -182,6 +182,13 @@ class Win32:
     def window_exists(self, hwnd: int) -> bool:
         return bool(self.user32.IsWindow(hwnd))
 
+    def client_size(self, hwnd: int) -> tuple[int, int]:
+        """The size of what the window draws into, without its frame and title bar."""
+        rect = wintypes.RECT()
+        if not self.user32.GetClientRect(hwnd, ctypes.byref(rect)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return rect.right - rect.left, rect.bottom - rect.top
+
     def is_foreground(self, hwnd: int) -> bool:
         return (self.user32.GetForegroundWindow() or 0) == hwnd
 

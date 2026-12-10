@@ -14,8 +14,11 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.arguments.ArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.builder.RequiredArgumentBuilder;
+import com.nvidia.rtxremix.core.RemixAssetStores;
+import com.nvidia.rtxremix.minecraft.benchmark.FrameMeasure;
 import com.nvidia.rtxremix.minecraft.camera.CameraController;
 import com.nvidia.rtxremix.minecraft.camera.CameraPlaybackMode;
+import com.nvidia.rtxremix.minecraft.camera.ScreenProjection;
 import com.nvidia.rtxremix.minecraft.camera.StillShot;
 import com.nvidia.rtxremix.minecraft.light.HeldLightState;
 import com.nvidia.rtxremix.minecraft.logic.ConfLayerDriver;
@@ -35,6 +38,7 @@ import it.unimi.dsi.fastutil.longs.LongSet;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -119,6 +123,7 @@ public final class RtxClientCommands<S> {
                     }
                     if (renderer() != null && renderer().getLightManager() != null) {
                         feedback(context.getSource(), Component.literal("  Active Lights: " + renderer().getLightManager().getLightCount()));
+                        feedback(context.getSource(), Component.literal("  Remix Handles: " + RemixAssetStores.describeCounts()));
                     }
                     if (renderer() != null) {
                         feedback(context.getSource(), Component.literal("  View Distance Fade: " + renderer().getViewDistanceFade().describe()));
@@ -536,10 +541,7 @@ public final class RtxClientCommands<S> {
             .then(benchmarkCommand())
             .then(cameraCommand())
             .then(shotCommand())
-            .then(captureCommand())
-            .then(optionCommand())
-            .then(settleCommand())
-            .then(settingCommand())
+            .then(devCommand())
         );
     }
 
@@ -1213,28 +1215,6 @@ public final class RtxClientCommands<S> {
                 }))
             .then(literal("status")
                 .executes(context -> cameraStatus(context.getSource())))
-            .then(literal("hold")
-                .executes(context -> holdCamera(context.getSource(), null))
-                .then(argument("x", DoubleArgumentType.doubleArg())
-                    .then(argument("y", DoubleArgumentType.doubleArg())
-                        .then(argument("z", DoubleArgumentType.doubleArg())
-                            .then(argument("yaw", FloatArgumentType.floatArg())
-                                .then(argument("pitch", FloatArgumentType.floatArg(-90.0f, 90.0f))
-                                    .executes(context -> holdCamera(
-                                            context.getSource(),
-                                            new CameraController.HeldPose(
-                                                    DoubleArgumentType.getDouble(context, "x"),
-                                                    DoubleArgumentType.getDouble(context, "y"),
-                                                    DoubleArgumentType.getDouble(context, "z"),
-                                                    FloatArgumentType.getFloat(context, "yaw"),
-                                                    FloatArgumentType.getFloat(context, "pitch"))))))))))
-            .then(literal("release")
-                .executes(context -> {
-                    CameraController controller = getCameraControllerForCommand(context.getSource());
-                    if (controller == null) return 0;
-                    feedback(context.getSource(), Component.literal(controller.release()));
-                    return 1;
-                }))
             .then(literal("time")
                 .then(literal("day")
                     .executes(context -> setCameraTime(context.getSource(), 1000)))
@@ -1255,66 +1235,131 @@ public final class RtxClientCommands<S> {
     }
 
     /**
-     * Diagnostic captures written by the Remix runtime. A burst dumps the
-     * final image and the screen-aligned surface inputs behind it from each of
-     * a run of consecutive frames, so a fault that only shows over time can be
-     * traced to the input that changed. The runtime owns the images, so this
-     * only writes the options that request the dump.
+     * The commands for checking the renderer rather than playing: holding the
+     * camera and relating it to the picture, waiting for the scene, timing
+     * frames, reading and changing settings and runtime options, and capturing
+     * what the runtime rendered. They hang from one literal, so someone
+     * completing {@code /rtx} to see what the mod offers meets a single entry
+     * for all of them.
      */
     LiteralArgumentBuilder<
-            S> captureCommand() {
-        return literal("capture")
-            .then(literal("burst")
-                .executes(context -> startBurstCapture(
-                        context.getSource(), DEFAULT_BURST_FRAMES, nextBurstId()))
-                .then(argument("frames", IntegerArgumentType.integer(1, MAX_BURST_FRAMES))
+            S> devCommand() {
+        return literal("dev")
+            .then(literal("camera")
+                .then(literal("hold")
+                    .executes(context -> holdCamera(context.getSource(), null))
+                    .then(argument("x", DoubleArgumentType.doubleArg())
+                        .then(argument("y", DoubleArgumentType.doubleArg())
+                            .then(argument("z", DoubleArgumentType.doubleArg())
+                                .then(argument("yaw", FloatArgumentType.floatArg())
+                                    .then(argument("pitch", FloatArgumentType.floatArg(-90.0f, 90.0f))
+                                        .executes(context -> holdCamera(
+                                                context.getSource(),
+                                                new CameraController.HeldPose(
+                                                        DoubleArgumentType.getDouble(context, "x"),
+                                                        DoubleArgumentType.getDouble(context, "y"),
+                                                        DoubleArgumentType.getDouble(context, "z"),
+                                                        FloatArgumentType.getFloat(context, "yaw"),
+                                                        FloatArgumentType.getFloat(context, "pitch"))))))))))
+                .then(literal("release")
+                    .executes(context -> {
+                        CameraController controller = getCameraControllerForCommand(context.getSource());
+                        if (controller == null) return 0;
+                        feedback(context.getSource(), Component.literal(controller.release()));
+                        return 1;
+                    }))
+                .then(literal("project")
+                    .then(argument("x", DoubleArgumentType.doubleArg())
+                        .then(argument("y", DoubleArgumentType.doubleArg())
+                            .then(argument("z", DoubleArgumentType.doubleArg())
+                                .executes(context -> projectPoint(
+                                        context.getSource(),
+                                        DoubleArgumentType.getDouble(context, "x"),
+                                        DoubleArgumentType.getDouble(context, "y"),
+                                        DoubleArgumentType.getDouble(context, "z")))
+                                .then(argument("x2", DoubleArgumentType.doubleArg())
+                                    .then(argument("y2", DoubleArgumentType.doubleArg())
+                                        .then(argument("z2", DoubleArgumentType.doubleArg())
+                                            .executes(context -> projectBox(
+                                                    context.getSource(),
+                                                    DoubleArgumentType.getDouble(context, "x"),
+                                                    DoubleArgumentType.getDouble(context, "y"),
+                                                    DoubleArgumentType.getDouble(context, "z"),
+                                                    DoubleArgumentType.getDouble(context, "x2"),
+                                                    DoubleArgumentType.getDouble(context, "y2"),
+                                                    DoubleArgumentType.getDouble(context, "z2")))))))))))
+            // Replies once the scene has stopped changing under the camera, so a
+            // script can wait for that instead of sleeping. The reply arrives some
+            // frames after the command, in chat and in the log. geometry leaves the
+            // image out of the wait, for a caller that only needs the terrain in
+            // place and cannot spare the seconds a path-traced image takes to stop
+            // moving.
+            .then(settleArguments(
+                    literal("settle").then(settleArguments(literal("geometry"), false)),
+                    true))
+            // Times the frames of a span and replies with how long they took. The
+            // reply arrives once the span has passed, in chat and in the log.
+            .then(literal("measure")
+                .executes(context -> startMeasure(context.getSource(), FrameMeasure.DEFAULT_SECONDS))
+                .then(argument("seconds", IntegerArgumentType.integer(1, 600))
+                    .executes(context -> startMeasure(
+                            context.getSource(), IntegerArgumentType.getInteger(context, "seconds")))))
+            // Names what the game world has under a point of the image, the centre
+            // when none is given: the block or entity, where it is, and the part of
+            // the image it covers.
+            .then(literal("probe")
+                .executes(context -> probe(context.getSource(), 0.5, 0.5))
+                .then(argument("u", DoubleArgumentType.doubleArg(0.0, 1.0))
+                    .then(argument("v", DoubleArgumentType.doubleArg(0.0, 1.0))
+                        .executes(context -> probe(
+                                context.getSource(),
+                                DoubleArgumentType.getDouble(context, "u"),
+                                DoubleArgumentType.getDouble(context, "v"))))))
+            // Reads or changes one of the mod's own settings by id, the ones the RTX
+            // Remix Settings screen shows, such as framerate.unfocused. A change
+            // applies at once and is not saved, so it lasts for the session.
+            .then(literal("setting")
+                .executes(context -> listSettings(context.getSource()))
+                .then(argument("id", StringArgumentType.word())
+                    .executes(context -> changeSetting(
+                            context.getSource(), StringArgumentType.getString(context, "id"), null))
+                    .then(argument("value", StringArgumentType.word())
+                        .executes(context -> changeSetting(
+                                context.getSource(),
+                                StringArgumentType.getString(context, "id"),
+                                StringArgumentType.getString(context, "value"))))))
+            // Reads or writes one Remix runtime option by its full name while the
+            // game runs, such as rtx.debugView.debugViewIdx. A write lasts for the
+            // session and resolves a frame or more later, as any write through the
+            // Remix API does.
+            .then(literal("option")
+                .then(argument("key", StringArgumentType.word())
+                    .executes(context -> readRemixOption(
+                            context.getSource(), StringArgumentType.getString(context, "key")))
+                    .then(argument("value", StringArgumentType.greedyString())
+                        .executes(context -> writeRemixOption(
+                                context.getSource(),
+                                StringArgumentType.getString(context, "key"),
+                                StringArgumentType.getString(context, "value"))))))
+            // Diagnostic captures written by the Remix runtime. A burst dumps the
+            // final image and the screen-aligned surface inputs behind it from each
+            // of a run of consecutive frames, so a fault that only shows over time
+            // can be traced to the input that changed. The runtime owns the images,
+            // so this only writes the options that request the dump.
+            .then(literal("capture")
+                .then(literal("burst")
                     .executes(context -> startBurstCapture(
-                            context.getSource(),
-                            IntegerArgumentType.getInteger(context, "frames"),
-                            nextBurstId()))
-                    .then(argument("id", IntegerArgumentType.integer(1))
+                            context.getSource(), DEFAULT_BURST_FRAMES, nextBurstId()))
+                    .then(argument("frames", IntegerArgumentType.integer(1, MAX_BURST_FRAMES))
                         .executes(context -> startBurstCapture(
                                 context.getSource(),
                                 IntegerArgumentType.getInteger(context, "frames"),
-                                IntegerArgumentType.getInteger(context, "id"))))));
-    }
-
-    /**
-     * Reads or writes one Remix runtime option by its full name while the game
-     * runs, such as {@code rtx.debugView.debugViewIdx}. A write lasts for the
-     * session and resolves a frame or more later, as any write through the
-     * Remix API does.
-     */
-    LiteralArgumentBuilder<
-            S> optionCommand() {
-        return literal("option")
-            .then(argument("key", StringArgumentType.word())
-                .executes(context -> readRemixOption(
-                        context.getSource(), StringArgumentType.getString(context, "key")))
-                .then(argument("value", StringArgumentType.greedyString())
-                    .executes(context -> writeRemixOption(
-                            context.getSource(),
-                            StringArgumentType.getString(context, "key"),
-                            StringArgumentType.getString(context, "value")))));
-    }
-
-    /**
-     * Reads or changes one of the mod's own settings by id, the ones the RTX
-     * Remix Settings screen shows, such as {@code framerate.unfocused}. A
-     * change applies at once and is not saved, so it lasts for the session.
-     */
-    LiteralArgumentBuilder<
-            S> settingCommand() {
-        return literal("setting")
-            .executes(context -> listSettings(context.getSource()))
-            .then(argument("id", StringArgumentType.word())
-                .executes(context -> changeSetting(
-                        context.getSource(), StringArgumentType.getString(context, "id"), null))
-                .then(argument("value", StringArgumentType.word())
-                    .executes(context -> changeSetting(
-                            context.getSource(),
-                            StringArgumentType.getString(context, "id"),
-                            StringArgumentType.getString(context, "value")))));
+                                nextBurstId()))
+                        .then(argument("id", IntegerArgumentType.integer(1))
+                            .executes(context -> startBurstCapture(
+                                    context.getSource(),
+                                    IntegerArgumentType.getInteger(context, "frames"),
+                                    IntegerArgumentType.getInteger(context, "id")))))));
     }
 
     private int listSettings(S source) {
@@ -1337,7 +1382,7 @@ public final class RtxClientCommands<S> {
         if (setting == null) {
             message = settings == null
                     ? "Setting " + id + " NOT read: the Remix renderer is not initialized"
-                    : "Setting " + id + " NOT found; /rtx setting lists the ids";
+                    : "Setting " + id + " NOT found; /rtx dev setting lists the ids";
             result = 0;
         } else if (value == null) {
             message = "Setting " + RtxSettingText.describe(setting);
@@ -1494,21 +1539,6 @@ public final class RtxClientCommands<S> {
         return controller.isHolding() ? 1 : 0;
     }
 
-    /**
-     * Replies once the scene has stopped changing under the camera, so a
-     * script can wait for that instead of sleeping. The reply arrives some
-     * frames after the command, in chat and in the log. {@code geometry}
-     * leaves the image out of the wait, for a caller that only needs the
-     * terrain in place and cannot spare the seconds a path-traced image takes
-     * to stop moving.
-     */
-    LiteralArgumentBuilder<
-            S> settleCommand() {
-        return settleArguments(
-                literal("settle").then(settleArguments(literal("geometry"), false)),
-                true);
-    }
-
     private LiteralArgumentBuilder<S> settleArguments(LiteralArgumentBuilder<S> node, boolean watchImage) {
         return node
             .executes(context -> startSettle(
@@ -1542,6 +1572,70 @@ public final class RtxClientCommands<S> {
         LOGGER.info(message);
         feedback(source, Component.literal(message));
         return 1;
+    }
+
+    private int startMeasure(S source, int seconds) {
+        RemixRenderer renderer = renderer();
+        if (renderer == null || !renderer.isInitialized()) {
+            feedback(source, Component.literal("Frames NOT measured: the Remix renderer is not initialized"));
+            return 0;
+        }
+        renderer.getFrameMeasure().start(seconds, message -> feedback(source, Component.literal(message)));
+        String message = "Frame measurement started: " + seconds + " s";
+        LOGGER.info(message);
+        feedback(source, Component.literal(message));
+        return 1;
+    }
+
+    private int probe(S source, double u, double v) {
+        ScreenProjection view = screenProjectionForCommand(source, "Probe did NOT run");
+        if (view == null) return 0;
+        for (String line : ScreenProbe.probe(view, u, v)) {
+            feedback(source, Component.literal(line));
+        }
+        return 1;
+    }
+
+    private int projectPoint(S source, double x, double y, double z) {
+        ScreenProjection view = screenProjectionForCommand(source, "Does NOT project");
+        if (view == null) return 0;
+        ScreenProjection.Point point = view.project(x, y, z);
+        String message;
+        if (!point.inFront()) {
+            message = "Does NOT project: the position is behind the camera";
+        } else {
+            message = String.format(Locale.ROOT,
+                    "Projects to %.3f, %.3f of the image%s, %.2f blocks in front of the camera",
+                    point.u(), point.v(), point.inImage() ? "" : ", which is outside it", point.depth());
+        }
+        feedback(source, Component.literal(message));
+        return point.inImage() ? 1 : 0;
+    }
+
+    private int projectBox(S source, double x1, double y1, double z1, double x2, double y2, double z2) {
+        ScreenProjection view = screenProjectionForCommand(source, "Box does NOT project");
+        if (view == null) return 0;
+        ScreenProjection.Region region = view.projectBox(x1, y1, z1, x2, y2, z2);
+        if (region == null) {
+            feedback(source, Component.literal("Box does NOT project: none of it is in the image"));
+            return 0;
+        }
+        feedback(source, Component.literal(String.format(Locale.ROOT,
+                "Box covers region %s of the image, %.2f to %.2f blocks away%s",
+                region.asArgument(), region.nearest(), region.farthest(),
+                region.whole() ? "" : "; cut off at the image's edge or the camera")));
+        return 1;
+    }
+
+    /** The camera Remix was last given, or null after saying why there is none. */
+    private ScreenProjection screenProjectionForCommand(S source, String failure) {
+        RemixRenderer renderer = renderer();
+        if (renderer == null || !renderer.isInitialized() || !renderer.getScreenProjection().isSet()
+                || Minecraft.getInstance().level == null) {
+            feedback(source, Component.literal(failure + ": no world has been rendered yet"));
+            return null;
+        }
+        return renderer.getScreenProjection();
     }
 
     private int cameraStatus(

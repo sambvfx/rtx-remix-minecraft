@@ -21,18 +21,25 @@ answers the question. Every task needs its own scene and its own evidence.
 | Make a world to build a scene in | `tools\rtx.bat world new <name> [--scene <file>]`: a flat, empty world that allows commands and holds still |
 | Start the game | To test a change, a loader's development client: `tools\rtx.bat world stage <name> --game-dir run`, then the loader's `runClient` task. It needs no launcher or sign-in; [Contributing](../../../CONTRIBUTING.md#testing-in-a-development-client) has the command. Or `tools\rtx.bat launch`, optionally `--world <name> --loader <id>`, which builds, installs and starts through a signed-in Prism; `tools\rtx.bat doctor` says whether that would be blocked. Either returns when the game exits, so run it in the background |
 | Wait, send commands and keys, screenshot, close | `tools\rtx.bat session ...`, or `session run <steps file>` for many steps in one process |
-| Know the scene has stopped changing | `session settle`, which runs `/rtx settle` and waits for its verdict: terrain in place and the image no longer converging. `--geometry` skips the image |
-| Put the camera somewhere and keep it there | `/rtx camera hold [x y z yaw pitch]`, `/rtx camera release` |
-| Change the renderer without a restart | `/rtx option <key> [value]` for runtime options, `/rtx setting <id> [value]` for the mod's own |
-| See more than the final image | `session burst [frames]`, which runs `/rtx capture burst` and waits for the files, then `tools\rtx.bat burst analyze <id>` |
+| Know the scene has stopped changing | `session settle`, which runs `/rtx dev settle` and waits for its verdict: terrain in place and the image no longer converging. `--geometry` skips the image |
+| Put the camera somewhere and keep it there | `/rtx dev camera hold [x y z yaw pitch]`, `/rtx dev camera release` |
+| Change the renderer without a restart | `/rtx dev option <key> [value]` for runtime options, `/rtx dev setting <id> [value]` for the mod's own |
+| See more than the final image | `session burst [frames]`, which runs `/rtx dev capture burst` and waits for the files, then `tools\rtx.bat burst analyze <id>` |
 | Tell what changed between two captures | `tools\rtx.bat burst compare <before> <after> [--floor <before-again>]` |
 | Get the numbers for one object rather than the screen | `--region <left>,<top>,<right>,<bottom>` on `burst analyze` and `burst compare`, in fractions of the image |
+| Find where a block or an entity is in the image | `/rtx dev camera project <x> <y> <z> [<x2> <y2> <z2>]` gives the point, or the region a box covers, written as `--region` takes it |
+| Know what is under a point of the image | `/rtx dev probe [<u> <v>]`: the block or entity the game has there, its light, its textures, and its region |
+| Know what a frame costs | `session measure [seconds]`, which runs `/rtx dev measure` and adds whether the window had the foreground and the game's GPU memory |
+| Know what the machine is doing | `session status`: window size, foreground, the resource packs the game loaded, GPU memory, other game clients on the GPU |
 | See what bursts exist and free their space | `tools\rtx.bat burst list`, `tools\rtx.bat burst remove <id>...` |
-| Read state as text | `/rtx status`, `/rtx lights`, `logs/latest.log`, `rtx-remix/logs/remix-dxvk.log`. `Active Lights` in the status counts the lights the mod draws itself: the sky's, placed Copper Beacons, and those entities carry, a held torch among them. `/rtx lights` counts terrain block lights |
+| Read state as text | `/rtx status`, `/rtx lights`, `logs/latest.log`, `rtx-remix/logs/remix-dxvk.log`. `Remix Handles` in the status counts the meshes, instances, textures, materials and lights the mod holds in the runtime. `Active Lights` counts the lights the mod draws itself: the sky's, placed Copper Beacons, and those entities carry, a held torch among them. `/rtx lights` counts terrain block lights |
 
 [Driving A Running Client](../../../tools/docs/SESSIONS.md) has the commands, the
-steps-file format, and how to read a burst. The
-[In-Game Guide](../../../docs/IN_GAME_GUIDE.md) lists every `/rtx` command.
+steps-file format, and how to read a burst.
+[Patterns That Have Worked](patterns.md) has the ways these tools answered
+real questions here, with the numbers each gave. The
+[In-Game Guide](../../../docs/IN_GAME_GUIDE.md) lists the commands a player
+uses; the ones for checking sit apart from those, under `/rtx dev`.
 [Rendering Diagnostics](../../../docs/RENDERING_DIAGNOSTICS.md) says what a
 symptom usually means.
 
@@ -70,17 +77,17 @@ to compare, because nothing can excuse those. `compare` reads the two bursts
 directly; neither needs an `analyze` first.
 
 **A switch flipped in one session** is the quietest comparison there is, since
-nothing but the switch differs: an `/rtx option` or `/rtx setting`, a block
-placed, the time of day. Capture, flip, settle, capture, flip back, settle,
-capture again. The third capture is the floor for the first two
+nothing but the switch differs: an `/rtx dev option` or `/rtx dev setting`, a
+block placed, the time of day. Capture, flip, settle, capture, flip back,
+settle, capture again. The third capture is the floor for the first two
 (`burst compare 1 2 --floor 3`), and comparing it with the first shows whether
-the switch really went back. Settle after every flip: the image takes from a
-few seconds to most of a minute to stop moving, and a burst taken sooner
-differs from one taken later by more than most changes do.
+the switch really went back. Settle after every flip: the image takes from a few
+seconds to most of a minute to stop moving, and a burst taken sooner differs
+from one taken later by more than most changes do.
 
 **A Remix debug view** isolates one input: texture coordinates, normals,
 emission, mesh identity. Switch it live with
-`/rtx option rtx.debugView.debugViewIdx <index>` and `0` to turn it off. The
+`/rtx dev option rtx.debugView.debugViewIdx <index>` and `0` to turn it off. The
 indices belong to the pinned runtime;
 [Getting Started](../../../docs/GETTING_STARTED.md#viewing-a-remix-debug-view)
 lists useful ones.
@@ -150,8 +157,13 @@ every channel.
 ## Easy To Trip On
 
 - **An unfocused window renders at 10 FPS by default**, and your session is
-  usually unfocused. `/rtx setting framerate.unfocused max` lifts it for the
+  usually unfocused. `world stage` lifts the cap for a development client;
+  after `launch`, `/rtx dev setting framerate.unfocused max` lifts it for the
   session.
+- **A staged game folder starts every session alike**: sound off, 1280x720,
+  English, the view of the tools configuration, a player named `Dev`. The
+  graphics preset is the one thing left to the machine; `session status`
+  reports it as `graphicsPresetAtStart`.
 - **An open screen swallows chat.** Give `session command` an `--expect` so a
   lost command is noticed. Escape with no screen open opens the pause menu,
   which pauses a single-player world.
@@ -182,10 +194,16 @@ every channel.
   settle waits all of that out; a fixed sleep guesses. It replies
   `image steady`, or `image level, not still` in a scene where something
   animates, which is as still as that scene gets.
-- **A change made with `/rtx option` or `/rtx setting` lasts for the session.**
-  Read a value before you change it, and put back what you changed if the
-  session goes on to other checks. `/rtx camera release` stops holding the
-  camera and leaves the player where the hold put them.
+- **The game thinks its window is active when it merely opened behind
+  another.** Frame times depend on the desktop's real foreground window, which
+  only `session status` and `session measure` report.
+- **Nothing in a picture says which resource packs were loaded.** A
+  development client's game folder has none unless one was put there;
+  `session status` lists what the game loaded.
+- **A change made with `/rtx dev option` or `/rtx dev setting` lasts for the
+  session.** Read a value before you change it, and put back what you changed if
+  the session goes on to other checks. `/rtx dev camera release` stops holding
+  the camera and leaves the player where the hold put them.
 
 ## Saying What You Found
 

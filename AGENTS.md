@@ -191,7 +191,7 @@ Minecraft provider owns Windows/GLFW/OpenGL capability checks, framebuffer
 transfer, output acquisition, and presentation. Do not move those assumptions
 into `renderer-core/`; another host backend must replace the provider without
 forking renderer policy. On request the provider also averages the Remix output
-down to a coarse brightness grid, which `/rtx settle` reads to tell when the
+down to a coarse brightness grid, which `/rtx dev settle` reads to tell when the
 image has stopped changing (`OutputImageSampler`, `SteadyImageWatch`); a host
 that cannot sample its output leaves the image out of that wait.
 
@@ -432,6 +432,9 @@ diluting the sampler's candidate pool.
   destroy; the radius `TerrainState` holds is finite and pushed only on
   change, because a changed radius dirties the whole flood (`ChunkManager`,
   `TerrainState`).
+- A command for checking the renderer rather than playing goes under
+  `/rtx dev`, so that a player completing `/rtx` meets one entry for all of
+  them (`RtxClientCommands.devCommand`).
 - Keep `rtx.showUICursor = false` in `packaging/rtx.conf`. The mod does not
   write this key; the runtime software cursor can leave the OS cursor hidden.
 - Change `BlockLightDefaults` and `BlockLightIntensityControls` together.
@@ -575,17 +578,20 @@ ahead of it.
 
 ## Tests
 
-`TerrainStateTest` is the entry point for the JVM-side chunk-pipeline tests.
-The suite does not cross the JNI boundary or render, so a rendering change is
+`TerrainStateTest` is the entry point for the JVM-side chunk-pipeline tests. The
+suite does not cross the JNI boundary or render, so a rendering change is
 verified by launching the game and looking: `tools\rtx.bat launch` through
 Prism, or for a test a loader's development client, as
 [Contributing](CONTRIBUTING.md#testing-in-a-development-client) describes. An
 agent can do the looking itself: `tools\rtx.bat session` drives the running
-game, and
-`/rtx settle`, `/rtx camera hold`, `/rtx option`, `/rtx setting` and
-`/rtx capture burst` make a scene repeatable and readable. Guidance on choosing
-evidence is in `.claude/skills/verify-in-game/SKILL.md`, and the commands are in
-[Driving A Running Client](tools/docs/SESSIONS.md).
+game, and `/rtx dev settle`, `/rtx dev camera hold`, `/rtx dev option`,
+`/rtx dev setting` and `/rtx dev capture burst` make a scene repeatable and
+readable, while `/rtx dev measure`, `/rtx dev probe` and
+`/rtx dev camera project` put numbers and names to it. Guidance on choosing
+evidence is in `.claude/skills/verify-in-game/SKILL.md`, with the approaches
+that have answered real questions here beside it in `patterns.md`, and the
+commands are in [Driving A Running Client](tools/docs/SESSIONS.md). Those are a
+toolbox and a record of what worked, not a procedure.
 
 Python tooling uses `tools\rtx.bat check --tests` for its test suite.
 Its shared defaults pin the demo world and art pack without selecting a

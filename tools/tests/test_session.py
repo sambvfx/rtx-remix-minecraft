@@ -177,7 +177,7 @@ def test_a_command_swallowed_by_an_open_screen_is_retried_after_escape(client):
     game = FakeGame(client.log, screen_open=True)
 
     result = session.send_command(
-        game.native, client, "/rtx settle", re.compile(r"reply to /rtx settle"), timeout=0.0, tries=2
+        game.native, client, "/rtx dev settle", re.compile(r"reply to /rtx dev settle"), timeout=0.0, tries=2
     )
 
     assert result.ok
@@ -246,6 +246,19 @@ def test_the_answer_is_picked_out_of_everything_the_game_logged():
     ]
 
 
+def test_replies_are_picked_out_of_a_forge_log_too():
+    # Forge and NeoForge put the date and milliseconds in front of every line.
+    lines = [
+        "[25Nov2026 16:59:10.626] [Render thread/INFO] [com.nvidia.rtxremix.PerformanceTimer/]: ",
+        "=== Performance Report (300 frames) ===",
+        "[25Nov2026 16:59:18.056] [Render thread/INFO] [com.nvidia.rtxremix.minecraft.SceneSettle/]: Scene settled",
+        "[25Nov2026 16:59:18.057] [Render thread/INFO] [net.minecraft.client.gui.components.ChatComponent/]: "
+        "[System] [CHAT] Scene settled: 60 quiet frames",
+    ]
+
+    assert session.replies(lines) == ["Scene settled: 60 quiet frames"]
+
+
 def test_the_settle_step_passes_its_timeout_to_the_game_and_reports_the_verdict(client):
     game = FakeGame(client.log, answer="Scene settled: 60 quiet frames after 180 frames; image steady")
 
@@ -253,11 +266,53 @@ def test_the_settle_step_passes_its_timeout_to_the_game_and_reports_the_verdict(
 
     assert settled
     assert lines == ["Scene settled: 60 quiet frames after 180 frames; image steady"]
-    assert game.sent == ["/rtx settle 60 30"]
+    assert game.sent == ["/rtx dev settle 60 30"]
 
     session.settle(game.native, client, geometry=True)
 
-    assert game.sent[-1] == "/rtx settle geometry 60 60"
+    assert game.sent[-1] == "/rtx dev settle geometry 60 60"
+
+
+def test_the_measure_step_waits_for_the_frame_times(client):
+    reply = "Measured 5.0 s: 1600 frames, mean 3.12 ms (320 fps), median 3.10 ms, longest 9.80 ms"
+    game = FakeGame(client.log, answer=reply)
+
+    measured, lines = session.measure(game.native, client, seconds=5)
+
+    assert measured
+    assert lines == [reply]
+    assert game.sent == ["/rtx dev measure 5"]
+
+
+def test_a_game_that_could_not_time_frames_fails_the_measure_step(client):
+    game = FakeGame(client.log, answer="Frames NOT measured: the Remix renderer is not initialized")
+
+    measured, lines = session.measure(game.native, client)
+
+    assert not measured
+    assert lines == ["Frames NOT measured: the Remix renderer is not initialized"]
+    assert game.sent == ["/rtx dev measure 10"]
+
+
+def test_the_window_line_says_whether_the_game_kept_the_foreground(client):
+    game = FakeGame(client.log)
+    game.native.client_size.return_value = (1280, 720)
+
+    game.native.is_foreground.return_value = True
+    assert session.describe_window(game.native, client, True) == "Window: 1280x720, in the foreground"
+    assert session.describe_window(game.native, client, False) == (
+        "Window: 1280x720, in the foreground for only part of the measurement"
+    )
+    game.native.is_foreground.return_value = False
+    assert session.describe_window(game.native, client, False) == "Window: 1280x720, NOT in the foreground"
+
+
+def test_gpu_memory_is_described_for_the_game_and_the_machine(machine):
+    assert session.describe_gpu_memory(4242) == "GPU memory: 5120 MiB held by the game, 6656 MiB in use by all"
+    machine["all"] = None
+    assert session.describe_gpu_memory(4242) == "GPU memory: 5120 MiB held by the game"
+    machine["process"] = None
+    assert session.describe_gpu_memory(4242) == "GPU memory: no reading for the game"
 
 
 def test_a_scene_that_did_not_settle_fails_the_settle_step(client):
@@ -279,7 +334,7 @@ def test_the_burst_step_waits_for_the_files_and_names_the_folder_the_game_chose(
 
     assert folder == client.game_dir / "Screenshots" / "burst_1764000000"
     assert waited == [(folder, 120.0, 8)]
-    assert game.sent == ["/rtx capture burst"]
+    assert game.sent == ["/rtx dev capture burst"]
     assert lines == ["Burst capture 1764000000: 8 frames to Screenshots/burst_1764000000"]
 
 
@@ -289,7 +344,7 @@ def test_the_burst_step_sends_the_count_and_the_id_it_is_given(client):
     session.capture_burst(game.native, client, frames=12, burst_id=5, wait_complete=lambda *args: None)
     session.capture_burst(game.native, client, burst_id=5, wait_complete=lambda *args: None)
 
-    assert game.sent == ["/rtx capture burst 12 5", "/rtx capture burst 8 5"]
+    assert game.sent == ["/rtx dev capture burst 12 5", "/rtx dev capture burst 8 5"]
 
 
 def test_a_burst_the_game_refuses_is_not_waited_for(client):
@@ -322,6 +377,58 @@ def test_waiting_fails_when_the_joined_game_never_answers(client, monkeypatch):
         session.wait_joined(game.native, timeout=0.0, answer_wait=0.0)
 
 
+SERVER_JOIN = (
+    "[14:51:25] [Render thread/INFO] (Minecraft) Connecting to 127.0.0.1, 25599\n"
+    "[14:51:27] [Render thread/INFO] (Minecraft) Loaded 2 advancements\n"
+)
+
+
+def test_a_server_join_is_the_advancements_that_follow_the_connection():
+    loading = "[12:51:42] [Render thread/INFO] (Minecraft) Loaded 1399 advancements\n"
+
+    assert session.joined_line(SERVER_JOIN) == "[14:51:27] [Render thread/INFO] (Minecraft) Loaded 2 advancements"
+    assert session.joined_line(SERVER_JOIN.splitlines()[0]) is None
+    # A single-player world loads its advancements before the player is in it.
+    assert session.joined_line(loading) is None
+    assert session.joined_line(loading + "[12:51:44] [Server thread/INFO] (Minecraft) Steve joined the game\n") == (
+        "[12:51:44] [Server thread/INFO] (Minecraft) Steve joined the game"
+    )
+
+
+def test_waiting_for_the_join_takes_a_server_that_announces_nothing(client, monkeypatch):
+    client.log.write_text(SERVER_JOIN, encoding="utf-8")
+    game = FakeGame(client.log)
+    monkeypatch.setattr(session, "find_client", lambda native, game_dir: client)
+
+    assert session.wait_joined(game.native, timeout=60.0, answer_wait=0.0) is client
+
+
+def test_waiting_for_the_join_fails_at_the_title_screen(client, monkeypatch):
+    client.log.write_text("[12:00:00] [main/INFO] Loading Minecraft 1.21.1\n", encoding="utf-8")
+    game = FakeGame(client.log)
+    monkeypatch.setattr(session, "find_client", lambda native, game_dir: client)
+
+    with pytest.raises(session.SessionError, match="did not join a world"):
+        session.wait_joined(game.native, timeout=0.0, answer_wait=0.0)
+    assert not game.messages
+
+
+def test_the_preset_at_start_is_the_one_a_launch_named_or_the_one_the_runtime_chose(client):
+    assert session.graphics_preset_at_start(client, "") is None
+
+    runtime_log = client.game_dir / "rtx-remix" / "logs" / "remix-dxvk.log"
+    runtime_log.parent.mkdir(parents=True)
+    runtime_log.write_text(
+        "[15:09:39.198] info:  Automatic Graphics Preset in use (Set rtx.graphicsPreset to something other than Auto)\n"
+        "[15:09:39.199] info:  NVIDIA Blackwell architecture detected, setting default graphics settings to Ultra\n",
+        encoding="utf-8",
+    )
+    assert session.graphics_preset_at_start(client, "") == "Ultra (chosen for the GPU)"
+
+    named = "[12:00:03] [Render thread/INFO] (RTX Remix) Remix graphics preset 'high' applied for this session\n"
+    assert session.graphics_preset_at_start(client, named) == "high (named at launch)"
+
+
 def test_one_try_never_presses_escape(client):
     game = FakeGame(client.log, screen_open=True)
 
@@ -341,10 +448,25 @@ def test_waiting_on_the_log_stops_when_the_game_exits(client):
     )
 
 
-def test_status_reports_join_and_window_state(client):
-    game = FakeGame(client.log)
+@pytest.fixture
+def machine(monkeypatch):
+    """The machine facts `status` reads from Windows, as plain values a test can set."""
+    readings = {"process": 5 * 1024**3, "all": 6 * 1024**3 + 512 * 1024**2}
+    monkeypatch.setattr(session.gpu_memory, "process_dedicated_bytes", lambda pid: readings["process"])
+    monkeypatch.setattr(session.gpu_memory, "machine_dedicated_bytes", lambda: readings["all"])
+    return readings
+
+
+def quiet_desktop(game: FakeGame) -> FakeGame:
     game.native.is_foreground.return_value = False
     game.native.responding.return_value = True
+    game.native.client_size.return_value = (1280, 720)
+    game.native.visible_windows.return_value = []
+    return game
+
+
+def test_status_reports_join_and_window_state(client, machine):
+    game = quiet_desktop(FakeGame(client.log))
 
     report = session.status(game.native, client)
 
@@ -353,12 +475,68 @@ def test_status_reports_join_and_window_state(client):
     assert report["foreground"] is False
     assert report["gameDir"] == str(client.game_dir)
     assert report["world"] is None
+    assert report["windowSize"] == [1280, 720]
+    assert report["graphicsPresetAtStart"] is None
+    assert report["gpuMemoryMiB"] == 5120
+    assert report["gpuMemoryAllProcessesMiB"] == 6656
+    assert report["resourcePacks"] is None
+    assert report["otherClients"] == []
+
+
+def test_status_leaves_gpu_memory_empty_when_windows_has_no_reading(client, machine):
+    machine["process"] = machine["all"] = None
+
+    report = session.status(quiet_desktop(FakeGame(client.log)).native, client)
+
+    assert report["gpuMemoryMiB"] is None
+    assert report["gpuMemoryAllProcessesMiB"] is None
+
+
+def test_resource_packs_are_the_folder_packs_of_the_last_load():
+    log = (
+        "[12:00:01] [Render thread/INFO] (Minecraft) Reloading ResourceManager: vanilla, fabric, fabric-api\n"
+        "[12:00:09] [Render thread/INFO] (Minecraft) Steve joined the game\n"
+        "[12:03:00] [Render thread/INFO] (Minecraft) Reloading ResourceManager: vanilla, fabric, "
+        "file/RTX Remix Materials 0.61.0, file/overrides.zip\n"
+    )
+
+    assert session.resource_packs(log) == ["RTX Remix Materials 0.61.0", "overrides.zip"]
+    assert session.resource_packs(log.splitlines()[0]) == []
+    assert session.resource_packs("[12:00:00] [main/INFO] Loading Minecraft 1.21.1") is None
+
+
+def test_other_clients_are_the_game_windows_of_other_java_processes(client):
+    game = FakeGame(client.log)
+    game.native.visible_windows.return_value = [
+        WindowInfo(77, client.pid, "Minecraft 1.21.1"),
+        WindowInfo(80, 5000, "Minecraft* 1.21.1 - Singleplayer"),
+        WindowInfo(81, 6000, "Some other GLFW tool"),
+        WindowInfo(82, 7000, "Editor"),
+    ]
+    game.native.window_class.side_effect = lambda hwnd: "Notepad" if hwnd == 82 else session.GLFW_WINDOW_CLASS
+    game.native.process.side_effect = lambda pid: Mock(is_java=pid != 6000)
+    lines = [(5000, r'javaw.exe -cp x net.minecraft.client.main.Main --gameDir "D:\other checkout\run" --version 1')]
+
+    assert session.other_clients(game.native, client, lambda: lines) == [
+        {"pid": 5000, "title": "Minecraft* 1.21.1 - Singleplayer", "gameDir": r"D:\other checkout\run"}
+    ]
+
+
+def test_other_clients_asks_for_no_command_lines_when_no_other_game_window_is_up(client):
+    game = FakeGame(client.log)
+    game.native.visible_windows.return_value = [WindowInfo(77, client.pid, "Minecraft 1.21.1")]
+    game.native.window_class.return_value = session.GLFW_WINDOW_CLASS
+
+    def never() -> list[tuple[int, str]]:
+        raise AssertionError("the process list is slow to read and was not needed")
+
+    assert session.other_clients(game.native, client, never) == []
 
 
 def test_a_step_line_splits_like_a_shell_but_keeps_backslashes():
-    assert session.split_step('command "/rtx settle 60 30" --expect "Scene (settled|NOT settled)"') == [
+    assert session.split_step('command "/rtx dev settle 60 30" --expect "Scene (settled|NOT settled)"') == [
         "command",
-        "/rtx settle 60 30",
+        "/rtx dev settle 60 30",
         "--expect",
         "Scene (settled|NOT settled)",
     ]
@@ -414,7 +592,7 @@ def test_run_executes_the_steps_in_one_process_and_reports_each(batch, tmp_path,
     steps = tmp_path / "steps.txt"
     lines = [
         "# hold a pose, then look",
-        'command "/rtx camera hold" --expect "reply to /rtx camera hold"',
+        'command "/rtx dev camera hold" --expect "reply to /rtx dev camera hold"',
         "",
         "key F3+S",
         "sleep 0",
@@ -424,8 +602,8 @@ def test_run_executes_the_steps_in_one_process_and_reports_each(batch, tmp_path,
     assert cli.main(["session", "run", str(steps)]) == 0
 
     out = capsys.readouterr().out
-    assert '> command "/rtx camera hold" --expect "reply to /rtx camera hold"' in out
-    assert "\nreply to /rtx camera hold\n" in out
+    assert '> command "/rtx dev camera hold" --expect "reply to /rtx dev camera hold"' in out
+    assert "\nreply to /rtx dev camera hold\n" in out
     assert "[CHAT]" not in out
     assert "> key F3+S" in out
     assert "3 steps, 0 failed" in out
@@ -492,7 +670,7 @@ def test_the_settle_and_burst_steps_run_from_a_steps_file(batch, client, monkeyp
 
     game.answer = "Scene settled: 60 quiet frames after 800 frames; image steady"
     assert cli.main(["session", "settle", "--geometry", "--timeout", "5"]) == 0
-    assert game.sent == ["/rtx settle geometry 60 5"]
+    assert game.sent == ["/rtx dev settle geometry 60 5"]
     assert "image steady" in capsys.readouterr().out
 
     game.answer = "Scene NOT settled after 5.0 s; image still darkening as a whole, by 0.0012 a second"
@@ -516,7 +694,7 @@ def test_the_settle_and_burst_steps_run_from_a_steps_file(batch, client, monkeyp
 def test_a_command_a_shell_turned_into_a_path_is_refused_before_it_is_typed(batch, capsys):
     cli, game = batch
 
-    assert cli.main(["session", "command", "C:/Program Files/Git/rtx option rtx.enablePSTR"]) == 2
+    assert cli.main(["session", "command", "C:/Program Files/Git/rtx dev option rtx.enablePSTR"]) == 2
 
     assert "the shell rewrote the command" in capsys.readouterr().err
     assert game.messages == []
@@ -529,3 +707,24 @@ def test_match_only_prints_the_one_line_asked_for_out_of_a_long_reply(batch, cap
     assert cli.main(["session", "command", "/rtx status", "--expect", "Active Lights", "--match-only"]) == 0
 
     assert capsys.readouterr().out == "  Active Lights: 3\n"
+
+
+def test_the_measure_step_prints_the_frame_times_and_the_gpu_memory(batch, machine, capsys):
+    cli, game = batch
+
+    game.native.is_foreground.return_value = False
+    game.native.client_size.return_value = (1920, 1080)
+    game.answer = "Measured 2.0 s: 640 frames, mean 3.12 ms (320 fps), longest 9.80 ms"
+    assert cli.main(["session", "measure", "2"]) == 0
+    assert game.sent == ["/rtx dev measure 2"]
+    assert capsys.readouterr().out.splitlines() == [
+        "Measured 2.0 s: 640 frames, mean 3.12 ms (320 fps), longest 9.80 ms",
+        "Window: 1920x1080, NOT in the foreground",
+        "GPU memory: 5120 MiB held by the game, 6656 MiB in use by all",
+    ]
+
+    game.answer = "Frames NOT measured: the Remix renderer is not initialized"
+    assert cli.main(["session", "measure"]) == 1
+    captured = capsys.readouterr()
+    assert "GPU memory" not in captured.out
+    assert "did not time any frames" in captured.err

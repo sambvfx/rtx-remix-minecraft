@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Turn a Remix burst capture into images and numbers a reviewer or an agent can read.
 
-`/rtx capture burst` has the runtime dump, for each of a run of consecutive frames, the final image and the
+`/rtx dev capture burst` has the runtime dump, for each of a run of consecutive frames, the final image and the
 screen-aligned surface inputs behind it, as `NNN_<channel>.dds` in `Screenshots/burst_<id>/`. Every image of one
 frame comes from that same frame. This module decodes them and writes, under `<burst>/analysis/`:
 

@@ -22,6 +22,7 @@ import com.nvidia.rtxremix.StartupInfo;
 import com.nvidia.rtxremix.minecraft.asset.RemixMaterial;
 import com.nvidia.rtxremix.minecraft.asset.RemixTexture;
 import com.nvidia.rtxremix.minecraft.benchmark.BenchmarkController;
+import com.nvidia.rtxremix.minecraft.benchmark.FrameMeasure;
 import com.nvidia.rtxremix.minecraft.light.LightManager;
 import com.nvidia.rtxremix.minecraft.logic.ViewDistanceFade;
 import com.nvidia.rtxremix.minecraft.profiling.PerformanceTimer;
@@ -45,6 +46,7 @@ import com.nvidia.rtxremix.minecraft.particle.RemixParticleRenderer;
 import com.nvidia.rtxremix.minecraft.particle.MinecraftParticleCapture;
 import com.nvidia.rtxremix.minecraft.weather.RemixWeatherRenderer;
 import com.nvidia.rtxremix.minecraft.camera.CameraController;
+import com.nvidia.rtxremix.minecraft.camera.ScreenProjection;
 import com.nvidia.rtxremix.minecraft.logic.ConfLayerDriver;
 import com.nvidia.rtxremix.minecraft.logic.MinecraftGameplayFrameContext;
 import com.nvidia.rtxremix.minecraft.logic.ZoneRegistry;
@@ -220,6 +222,9 @@ public class RemixRenderer {
     private final CameraController cameraController = new CameraController();
     private final BenchmarkController benchmarkController = new BenchmarkController(cameraController);
     private final SceneSettle sceneSettle = new SceneSettle();
+    private final FrameMeasure frameMeasure = new FrameMeasure();
+    /** The camera of the frame last given to Remix, for commands that relate the image to the world. */
+    private final ScreenProjection screenProjection = new ScreenProjection();
     private int perfCamera = -1;
     private int perfLights = -1;
     private int perfChunkGen = -1;
@@ -1316,6 +1321,7 @@ public class RemixRenderer {
         }
         benchmarkController.onMinecraftRenderFrameEnd(fullFrameNanos, perfTimer);
         sceneSettle.onFrameEnd(this, fullFrameNanos);
+        frameMeasure.onFrameEnd(Minecraft.getInstance().isWindowActive());
     }
 
     /**
@@ -1379,6 +1385,7 @@ public class RemixRenderer {
                 .parameterizedExt(worldCameraParams)
                 .build();
     
+            screenProjection.set(pos.x, pos.y, pos.z, yaw, pitch, worldFov, aspect);
             remixApi.setupCamera(worldCameraInfo);
             remixApi.setupCamera(viewModelCameraInfo);
             float viewDistanceStrength = viewDistanceFade.layerStrength(ClientViewDistance.chunks());
@@ -1745,6 +1752,14 @@ public class RemixRenderer {
 
     public SceneSettle getSceneSettle() {
         return sceneSettle;
+    }
+
+    public FrameMeasure getFrameMeasure() {
+        return frameMeasure;
+    }
+
+    public ScreenProjection getScreenProjection() {
+        return screenProjection;
     }
 
     public CameraController getCameraController() {

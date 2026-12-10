@@ -4,10 +4,11 @@
 
 # The game can take commands only once the loading screen has gone.
 wait
-# An unfocused window renders at 10 FPS unless told otherwise.
-command "/rtx setting framerate.unfocused max" --expect "Setting framerate.unfocused"
+# An unfocused window renders at 10 FPS unless told otherwise. `world stage` has already said so for a development
+# client; a launched one needs this line.
+command "/rtx dev setting framerate.unfocused max" --expect "Setting framerate.unfocused"
 command "/function scene:build" --expect "Running function scene:build"
-command "/rtx camera hold 8.5 64 2.5 0 6" --expect "Camera held"
+command "/rtx dev camera hold 8.5 64 2.5 0 6" --expect "Camera held"
 # Terrain in place and the image no longer converging.
 settle
 

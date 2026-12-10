@@ -146,7 +146,7 @@ settings and resource pack. The [contribution guide](../CONTRIBUTING.md#visual-c
 explains repeatable captures.
 
 A fault that only shows over time, such as flicker or popping, does not show in
-one screenshot. `/rtx capture burst` saves the final image and the surface
+one screenshot. `/rtx dev capture burst` saves the final image and the surface
 inputs behind it from consecutive frames, and `tools\rtx.bat burst analyze`
 reports how much each one varied and where. The same split applies: an input
 that varies in a still scene points toward capture or materials, and steady
